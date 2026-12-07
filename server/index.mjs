@@ -17,12 +17,15 @@
 //        --prod (endurecido: CSP, HSTS, CORS cerrado, sin demo, límites por IP)
 //        --origin https://dominio | --trust-proxy | --staff-ttl MS
 import { createServer } from "node:http";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
+import { DEFAULT_SETTINGS, arqueo, buildDocument, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
+import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
+import { issueFiscal, validateProfile } from "./fiscal.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -162,6 +165,10 @@ function baseState() {
     categories: structuredClone(seed.categories),
     // Tasa BCV del día. null = todavía nadie la cargó (la caja solo cobra divisas).
     rate: null,
+    settings: structuredClone(DEFAULT_SETTINGS),
+    counters: { nota: 0, factura: 0, z: 0 },
+    lastZAt: 0,
+    zReports: [],
   };
 }
 
@@ -247,6 +254,10 @@ if (RESET) console.log("Estado reiniciado (--reset).");
 
 // Migración suave: los estados guardados antes de la tasa BCV no tienen `rate`.
 if (state.rate === undefined) state.rate = null;
+state.settings = normalizeSettings({}, { ...DEFAULT_SETTINGS, ...(state.settings ?? {}) });
+state.counters ??= { nota: 0, factura: 0, z: 0 };
+state.lastZAt ??= 0;
+state.zReports ??= [];
 
 // ─── Utilidades de estado ───────────────────────────────────────────────────
 const findMesa = (s, ref) => s.mesas.find((m) => m.id === ref || m.stationId === ref);
@@ -301,6 +312,164 @@ function flushImages() {
   pendingImages = new Map();
 }
 
+
+// ─── Impresión ──────────────────────────────────────────────────────────────
+let pendingPrints = [];
+let pendingZ = [];
+const printStatus = { kitchen: null, receipt: null };
+const printRetry = [];
+
+function queuePrint(kind, data) {
+  pendingPrints.push({ kind, data });
+}
+
+async function sendJob(job) {
+  const target = state.settings?.printers?.[job.kind];
+  if (!target) return true;
+  try {
+    await sendToPrinter(target, job.data);
+    printStatus[job.kind] = { ok: true, at: now(), target };
+    return true;
+  } catch (err) {
+    printStatus[job.kind] = { ok: false, at: now(), target, error: err.message };
+    return false;
+  }
+}
+
+function drainPrints(jobs) {
+  if (!jobs.length) return;
+  void (async () => {
+    let failed = false;
+    for (const job of jobs) {
+      if (!(await sendJob(job))) {
+        failed = true;
+        if (printRetry.length < 50) printRetry.push({ ...job, tries: 1 });
+      }
+    }
+    if (failed) broadcast();
+  })();
+}
+
+setInterval(async () => {
+  if (!printRetry.length) return;
+  const jobs = printRetry.splice(0);
+  for (const job of jobs) {
+    if (!(await sendJob(job)) && job.tries < 10) printRetry.push({ ...job, tries: job.tries + 1 });
+  }
+  broadcast();
+}, 30_000).unref();
+
+// ─── Secretos (token de la imprenta digital) ────────────────────────────────
+db.exec(`CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, iv BLOB NOT NULL, tag BLOB NOT NULL, data BLOB NOT NULL);
+  CREATE TABLE IF NOT EXISTS processed_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS z_reports (number TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS z_reports_no_update BEFORE UPDATE ON z_reports BEGIN SELECT RAISE(ABORT, 'z_reports es inmutable'); END;
+  CREATE TRIGGER IF NOT EXISTS z_reports_no_delete BEFORE DELETE ON z_reports BEGIN SELECT RAISE(ABORT, 'z_reports es inmutable'); END;`);
+
+const KEY_FILE = `${DB_PATH}.key`;
+function secretKey() {
+  if (process.env.BARRALAN_SECRET_KEY) return createHash("sha256").update(process.env.BARRALAN_SECRET_KEY).digest();
+  if (!existsSync(KEY_FILE)) writeFileSync(KEY_FILE, randomBytes(32), { mode: 0o600 });
+  return readFileSync(KEY_FILE);
+}
+
+function setSecret(name, value) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", secretKey(), iv);
+  const data = Buffer.concat([cipher.update(String(value), "utf8"), cipher.final()]);
+  db.prepare("INSERT OR REPLACE INTO secrets (name, iv, tag, data) VALUES (?, ?, ?, ?)").run(name, iv, cipher.getAuthTag(), data);
+}
+
+function getSecret(name) {
+  const row = db.prepare("SELECT iv, tag, data FROM secrets WHERE name = ?").get(name);
+  if (!row) return null;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", secretKey(), Buffer.from(row.iv));
+    decipher.setAuthTag(Buffer.from(row.tag));
+    return Buffer.concat([decipher.update(Buffer.from(row.data)), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+// ─── Envío fiscal en segundo plano ──────────────────────────────────────────
+const FISCAL_SPOOL = opt("fiscal-spool", process.env.BARRALAN_FISCAL_SPOOL ?? "");
+const FISCAL_CMD = process.env.BARRALAN_FISCAL_CMD ?? "";
+let fiscalBusy = false;
+let fiscalLast = null;
+
+function fiscalInfo() {
+  const f = state.settings?.fiscal ?? {};
+  return {
+    enabled: Boolean(f.enabled),
+    driver: f.driver,
+    profile: state.fiscalProfile ? state.fiscalProfile.provider || "cargado" : null,
+    hasToken: Boolean(db.prepare("SELECT 1 FROM secrets WHERE name = 'fiscal_token'").get()),
+    spool: Boolean(FISCAL_SPOOL),
+    last: fiscalLast,
+  };
+}
+
+function findOrderEntry(s, orderId) {
+  return Object.entries(s.orders).find(([, o]) => o.id === orderId);
+}
+
+async function runFiscal() {
+  if (fiscalBusy) return;
+  const pending = Object.values(state.orders).filter(
+    (o) => o.document?.fiscalStatus === "pending" && (o.document.fiscalAttempts ?? 0) < 10,
+  );
+  if (!pending.length) return;
+  fiscalBusy = true;
+  try {
+    for (const order of pending) {
+      const ctx = {
+        profile: state.fiscalProfile ?? null,
+        token: getSecret("fiscal_token"),
+        business: state.settings.business,
+        spoolDir: FISCAL_SPOOL,
+        command: FISCAL_CMD,
+      };
+      let result = null;
+      let error = null;
+      try {
+        result = await issueFiscal(order.document, ctx);
+      } catch (err) {
+        error = err.message;
+      }
+      fiscalLast = { at: now(), ok: !error, number: order.document.number, error };
+      const next = structuredClone(state);
+      const entry = findOrderEntry(next, order.id);
+      if (!entry) continue;
+      const doc = entry[1].document;
+      doc.fiscalAttempts = (doc.fiscalAttempts ?? 0) + 1;
+      if (error) {
+        doc.fiscalError = error.slice(0, 200);
+        if (doc.fiscalAttempts >= 10) doc.fiscalStatus = "error";
+      } else {
+        doc.fiscalStatus = "issued";
+        doc.controlNumber = result.controlNumber;
+        doc.fiscalUrl = result.url ?? null;
+        doc.fiscalFile = result.file ?? null;
+        delete doc.fiscalError;
+        pendingAudit = [];
+        audit(next, `fiscal.emitida (${doc.series}-${doc.number}${doc.controlNumber ? ` · control ${doc.controlNumber}` : ""})`, "sistema", "document");
+      }
+      commitSide(next);
+      if (error) break;
+    }
+  } finally {
+    fiscalBusy = false;
+  }
+}
+setInterval(() => void runFiscal(), 20_000).unref();
+
+function flushZ() {
+  const insert = db.prepare("INSERT INTO z_reports (number, at, json) VALUES (?, ?, ?)");
+  for (const z of pendingZ) insert.run(z.number, z.toAt, JSON.stringify(z));
+  pendingZ = [];
+}
+
 // ─── Mantenimiento del estado ───────────────────────────────────────────────
 // Ventas cerradas de más de 62 días salen del estado en vivo a una tabla de
 // histórico: el JSON que se reescribe y se empuja en cada clic no crece sin fin.
@@ -311,6 +480,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS orders_archive (
 
 function maintainState(s) {
   let changed = false;
+  db.prepare("DELETE FROM processed_events WHERE at < ?").run(now() - 7 * DAY);
   // Fotos antiguas guardadas como data URL dentro del estado → tabla de imágenes.
   for (const product of s.products) {
     if (typeof product.imageUrl === "string" && product.imageUrl.startsWith("data:")) {
@@ -547,6 +717,8 @@ const handlers = {
         emoji: product.emoji,
         qty,
         unitPriceMinor: product.priceMinor,
+        exento: Boolean(product.exento),
+        ivaBps: product.exento ? 0 : (product.ivaBps ?? s.settings.fiscal.ivaBps),
         status: "pending",
         round,
         locked: true,
@@ -554,6 +726,7 @@ const handlers = {
     });
     s.orders[mesa.id] = { ...order, items: [...order.items, ...items] };
     s.drafts[mesa.id] = [];
+    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items, waiter: mesa.waiter, at: now() }));
   },
 
   "item.add": (s, p, actor) => {
@@ -569,11 +742,14 @@ const handlers = {
       emoji: product.emoji,
       qty: 1,
       unitPriceMinor: product.priceMinor,
+      exento: Boolean(product.exento),
+      ivaBps: product.exento ? 0 : (product.ivaBps ?? s.settings.fiscal.ivaBps),
       status: "pending",
       round,
       locked: true,
     };
     s.orders[mesa.id] = { ...order, items: [...order.items, item] };
+    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items: [item], waiter: mesa.waiter, at: now() }));
     audit(s, `item.agregar (${product.name})`, actor, "order_item");
   },
 
@@ -683,12 +859,29 @@ const handlers = {
       if (Math.abs(expected - amountMinor) > 1) throw new Error("el monto en bolívares no cuadra con la tasa del día");
       return { ...payment, originalMinor, fxRateMicro, fxDate: s.rate.date };
     });
-    const total = orderTotal(order);
+    const gross = orderTotal(order);
+    const total = gross + igtfFor(gross, payments, s.settings.fiscal);
     const paid = payments.reduce((acc, pay) => acc + pay.amountMinor, 0);
     if (total > 0 && paid < total) {
       throw new Error(`pago insuficiente: faltan ${((total - paid) / 100).toFixed(2)}`);
     }
-    s.orders[mesa.id] = { ...order, status: "closed", payments, closedAt: now() };
+    if (s.settings.fiscal.enabled && s.settings.fiscal.driver === "impresora_fiscal" && !s.rate) {
+      throw new Error("la impresora fiscal factura en bolívares: carga la tasa del día");
+    }
+    const document = buildDocument({
+      order,
+      mesa,
+      payments,
+      settings: s.settings,
+      counters: s.counters,
+      rate: s.rate,
+      cashier: String(actor).slice(0, 40),
+      at: now(),
+    });
+    s.orders[mesa.id] = { ...order, status: "closed", payments, closedAt: document.issuedAt, document };
+    for (let i = 0; i < s.settings.printers.receiptCopies; i++) {
+      queuePrint("receipt", receiptTicket(document, s.settings.business));
+    }
     s.mesas = s.mesas.map((m) =>
       m.id === mesa.id
         ? { ...m, status: "closed", mode: undefined, clientToken: undefined, joinCode: undefined, waiter: undefined, waiterAt: undefined }
@@ -705,7 +898,50 @@ const handlers = {
     ]
       .filter(Boolean)
       .join(" + ");
-    audit(s, `order.cobrar (${detail || "sin monto"})`, actor, "order");
+    audit(s, `order.cobrar (${document.series}-${document.number} · ${detail || "sin monto"})`, actor, "order");
+  },
+
+  "order.reprint": (s, p) => {
+    const order = Object.values(s.orders).find((o) => o.id === String(p.orderId ?? ""));
+    if (!order?.document) throw new Error("documento no encontrado");
+    queuePrint("receipt", receiptTicket({ ...order.document, cashier: `${order.document.cashier} (copia)` }, s.settings.business));
+  },
+
+  "settings.update": (s, p, actor, staff) => {
+    const before = s.settings;
+    const next = normalizeSettings(p.settings ?? {}, before);
+    if (next.fiscal.enabled !== before.fiscal.enabled && staff?.role !== "admin") {
+      throw new Error("solo administración activa o desactiva el módulo fiscal");
+    }
+    s.settings = next;
+    const changes = [];
+    if (next.fiscal.enabled !== before.fiscal.enabled) changes.push(`fiscal ${next.fiscal.enabled ? "ON" : "OFF"}`);
+    if (next.printers.kitchen !== before.printers.kitchen || next.printers.receipt !== before.printers.receipt) changes.push("impresoras");
+    if (JSON.stringify(next.business) !== JSON.stringify(before.business)) changes.push("datos del local");
+    audit(s, `ajustes.editar (${changes.join(", ") || "sin cambios"})`, actor, "settings");
+  },
+
+  "shift.close": (s, p, actor) => {
+    const toAt = now();
+    const report = shiftReport(s, s.lastZAt, toAt);
+    if (report.tickets === 0 && !p.force) throw new Error("no hay ventas desde el último corte Z");
+    s.counters.z = (s.counters.z ?? 0) + 1;
+    const z = {
+      number: String(s.counters.z).padStart(6, "0"),
+      ...report,
+      by: String(actor).slice(0, 40),
+      arqueo: arqueo(report, p.counted ?? {}),
+      note: String(p.note ?? "").slice(0, 200),
+    };
+    s.lastZAt = toAt;
+    s.zReports = [z, ...s.zReports].slice(0, 400);
+    pendingZ.push(z);
+    queuePrint("receipt", shiftTicket(z, s.settings.business));
+    audit(s, `caja.corte_z (N° ${z.number} · $${(z.totalMinor / 100).toFixed(2)} · ${z.arqueo.squared ? "cuadrada" : "con diferencia"})`, actor, "shift");
+  },
+
+  "shift.print_x": (s, p, actor) => {
+    queuePrint("receipt", shiftTicket({ ...shiftReport(s, s.lastZAt, now()), by: actor, arqueo: null }, s.settings.business));
   },
 
   "call.create": (s, p) => {
@@ -809,6 +1045,10 @@ const COMMAND_ROLE = {
   "call.resolve": "waiter",
   "audit.note": "waiter",
   "order.pay": "cashier",
+  "order.reprint": "cashier",
+  "shift.close": "cashier",
+  "shift.print_x": "cashier",
+  "settings.update": "manager",
   "rate.set": "manager",
   "table.create": "manager",
   "table.remove": "manager",
@@ -968,8 +1208,10 @@ function useTicket(ticket) {
  */
 function publicView(s, viewer = null) {
   const tableId = viewer?.id ?? null;
+  const { settings, counters, zReports, lastZAt, fiscalProfile, ...rest } = s;
   return {
-    ...s,
+    ...rest,
+    settings: { business: { name: settings.business.name } },
     session: null,
     audit: [],
     mesas: s.mesas.map(({ joinCode, clientToken, ...mesa }) => mesa),
@@ -983,7 +1225,7 @@ function publicView(s, viewer = null) {
 
 /** Vista de personal: estado completo (con PIN de mesa). */
 function staffView(s) {
-  return { ...s, scope: "staff", viewerTable: null };
+  return { ...s, scope: "staff", viewerTable: null, printStatus, fiscalStatus: fiscalInfo() };
 }
 
 /**
@@ -1037,7 +1279,7 @@ function logCommand(actor, type, payload, ok, error) {
   );
 }
 
-function runCommand(type, payload, actor, staff) {
+function runCommand(type, payload, actor, staff, eventId = null) {
   if (PROD && type === "demo.reset") {
     return { ok: false, error: "comando deshabilitado en producción" };
   }
@@ -1055,15 +1297,21 @@ function runCommand(type, payload, actor, staff) {
     const error = type === "rate.set" ? "solo gerencia o administración puede cambiar la tasa del día" : ROLE_ERRORS[minRole];
     return { ok: false, error, code: "forbidden" };
   }
-  // Se aplica sobre una copia: si falla la validación el estado no se toca.
+  if (eventId && db.prepare("SELECT 1 FROM processed_events WHERE id = ?").get(eventId)) {
+    return { ok: true, duplicate: true, state };
+  }
   const next = structuredClone(state);
   pendingAudit = [];
   pendingImages = new Map();
+  pendingPrints = [];
+  pendingZ = [];
   try {
     handler(next, payload ?? {}, actor, staff);
   } catch (err) {
     pendingAudit = [];
     pendingImages = new Map();
+    pendingPrints = [];
+    pendingZ = [];
     logCommand(actor, type, payload, false, err.message);
     return { ok: false, error: err.message };
   }
@@ -1075,14 +1323,22 @@ function runCommand(type, payload, actor, staff) {
     flushImages();
     persist(next);
     flushAudit();
+    flushZ();
+    if (eventId) db.prepare("INSERT INTO processed_events (id, at) VALUES (?, ?)").run(eventId, now());
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     lastAudit = auditBefore;
     pendingAudit = [];
+    pendingPrints = [];
+    pendingZ = [];
     throw err;
   }
   state = next;
+  const jobs = pendingPrints;
+  pendingPrints = [];
+  drainPrints(jobs);
+  if (type === "order.pay" && state.settings.fiscal.enabled) setTimeout(() => void runFiscal(), 50);
   logCommand(actor, type, payload, true, null);
   broadcast();
   return { ok: true, state };
@@ -1423,7 +1679,8 @@ async function handleApi(req, res, url) {
     }
     // El autor lo pone el servidor: el personal por su sesión, el cliente por su mesa.
     const actor = staff?.name ?? `cliente:${String(payload.tableId ?? "?").slice(0, 12)}`;
-    const result = runCommand(type, payload, actor, staff);
+    const eventId = typeof body.eventId === "string" && /^[\w-]{8,64}$/.test(body.eventId) ? body.eventId : null;
+    const result = runCommand(type, payload, actor, staff, eventId);
     if (!result.ok) {
       const status = result.code === "staff_required" ? 401 : result.code === "forbidden" ? 403 : 200;
       return sendJson(res, status, result);
@@ -1440,6 +1697,74 @@ async function handleApi(req, res, url) {
     if (PROD || !DEMO) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
     const result = runCommand("demo.reset", {}, staff?.name ?? "sistema", staff);
     return sendJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, version: state.version } : result);
+  }
+
+  if (path === "/api/audit/verify" && req.method === "GET") {
+    if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
+    const brokenAt = verifyAuditChain();
+    return sendJson(res, 200, { ok: brokenAt === null, brokenAt });
+  }
+
+  if (path === "/api/shift/x" && req.method === "GET") {
+    if (!staff || rank(staff.role) < rank("cashier")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.cashier });
+    const report = shiftReport(state, state.lastZAt, now());
+    return sendJson(res, 200, { ok: true, report, nextZ: String((state.counters.z ?? 0) + 1).padStart(6, "0") });
+  }
+
+  if (path === "/api/print/test" && req.method === "POST") {
+    if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
+    const body = await readJson(req, 2_000);
+    const kind = body.kind === "kitchen" ? "kitchen" : "receipt";
+    const target = state.settings.printers[kind];
+    if (!target) return sendJson(res, 400, { ok: false, error: "esa impresora no está configurada" });
+    const ok = await sendJob({ kind, data: testTicket(state.settings.business, target) });
+    return sendJson(res, ok ? 200 : 502, ok ? { ok: true } : { ok: false, error: printStatus[kind]?.error });
+  }
+
+  // Imprenta digital: perfil del proveedor (archivo JSON) y token (cifrado, nunca se devuelve).
+  if (path === "/api/fiscal/profile" && req.method === "POST") {
+    if (!staff || staff.role !== "admin") return sendJson(res, staff ? 403 : 401, { ok: false, error: "solo administración" });
+    const body = await readJson(req, 30_000);
+    try {
+      const profile = body.profile === null ? null : validateProfile(body.profile);
+      const next = structuredClone(state);
+      next.fiscalProfile = profile;
+      pendingAudit = [];
+      audit(next, profile ? `fiscal.perfil (${profile.provider || profile.endpoint})` : "fiscal.perfil (quitado)", staff.name, "settings");
+      commitSide(next);
+      return sendJson(res, 200, { ok: true, fiscal: fiscalInfo() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (path === "/api/fiscal/token" && req.method === "POST") {
+    if (!staff || staff.role !== "admin") return sendJson(res, staff ? 403 : 401, { ok: false, error: "solo administración" });
+    const body = await readJson(req, 4_000);
+    const token = String(body.token ?? "").trim();
+    if (token.length < 8 || token.length > 2000) return sendJson(res, 400, { ok: false, error: "token inválido" });
+    setSecret("fiscal_token", token);
+    const next = structuredClone(state);
+    pendingAudit = [];
+    audit(next, "fiscal.token (actualizado)", staff.name, "settings");
+    commitSide(next);
+    return sendJson(res, 200, { ok: true, fiscal: fiscalInfo() });
+  }
+
+  if (path === "/api/fiscal/retry" && req.method === "POST") {
+    if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
+    const next = structuredClone(state);
+    let n = 0;
+    for (const o of Object.values(next.orders)) {
+      if (o.document?.fiscalStatus === "error") {
+        o.document.fiscalStatus = "pending";
+        o.document.fiscalAttempts = 0;
+        n++;
+      }
+    }
+    if (n) commitSide(next);
+    void runFiscal();
+    return sendJson(res, 200, { ok: true, retried: n });
   }
 
   // Ticket de un solo uso para abrir el push como personal.
