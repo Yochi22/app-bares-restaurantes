@@ -69,6 +69,7 @@ export interface Order {
   openedAt: number;
   payments?: Payment[];
   closedAt?: number;
+  document?: SaleDocument;
 }
 
 export interface CartItem {
@@ -123,4 +124,100 @@ export interface AuditEntry {
   actor: string;
   entity: string;
   at: number;
+}
+
+export type FiscalDriver = "imprenta_digital" | "impresora_fiscal";
+
+export interface Settings {
+  business: { name: string; rif?: string; address?: string; phone?: string; footer?: string };
+  fiscal?: {
+    enabled: boolean;
+    driver: FiscalDriver;
+    ivaBps: number;
+    igtfBps: number;
+    igtfEnabled: boolean;
+    series: string;
+  };
+  printers?: { kitchen: string; receipt: string; receiptCopies: number };
+}
+
+export interface SaleDocument {
+  type: "factura" | "nota_consumo";
+  series: string;
+  number: string;
+  issuedAt: number;
+  tableLabel: string;
+  cashier: string;
+  grossMinor: number;
+  baseMinor: number;
+  ivaMinor: number;
+  exentoMinor: number;
+  igtfMinor: number;
+  totalMinor: number;
+  paidMinor: number;
+  changeMinor: number;
+  fiscalStatus: "n/a" | "pending" | "issued" | "error";
+  fiscalDriver: FiscalDriver | null;
+  fiscalError?: string;
+  controlNumber: string | null;
+  fiscalUrl?: string | null;
+}
+
+export interface MethodTotals {
+  count: number;
+  usdMinor: number;
+  vesMinor: number;
+}
+
+export interface ShiftReport {
+  fromAt: number;
+  toAt: number;
+  tickets: number;
+  grossMinor: number;
+  igtfMinor: number;
+  ivaMinor: number;
+  baseMinor: number;
+  exentoMinor: number;
+  changeMinor: number;
+  totalMinor: number;
+  paidMinor: number;
+  averageMinor: number;
+  byMethod: Record<string, MethodTotals>;
+  voids: { count: number; amountMinor: number };
+  rates: number[];
+  notas: { first: string; last: string; count: number } | null;
+  facturas: { first: string; last: string; count: number } | null;
+  fiscalPending: string[];
+  openTables: number;
+}
+
+export interface ArqueoLine {
+  method: string;
+  currency: "USD" | "VES";
+  expectedMinor: number;
+  countedMinor: number | null;
+  diffMinor: number | null;
+}
+
+export interface ZReport extends ShiftReport {
+  number: string;
+  by: string;
+  note: string;
+  arqueo: { lines: ArqueoLine[]; squared: boolean };
+}
+
+export interface PrinterStatus {
+  ok: boolean;
+  at: number;
+  target: string;
+  error?: string;
+}
+
+export interface FiscalInfo {
+  enabled: boolean;
+  driver: FiscalDriver;
+  profile: string | null;
+  hasToken: boolean;
+  spool: boolean;
+  last: { at: number; ok: boolean; number: string; error: string | null } | null;
 }

@@ -130,9 +130,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 Configuración
               </p>
               <div className="mt-2 space-y-1">
+                {(session?.role === "manager" || session?.role === "admin") && (
+                  <NavLink to="/admin/ajustes" onClick={close} className={({ isActive }) => navClass(isActive)}>
+                    <Settings2 className="h-[18px] w-[18px]" />
+                    <span>Ajustes</span>
+                  </NavLink>
+                )}
                 <NavLink to="/setup" onClick={close} className={({ isActive }) => navClass(isActive)}>
-                  <Settings2 className="h-[18px] w-[18px]" />
-                  <span>Ajustes</span>
+                  <BookOpen className="h-[18px] w-[18px]" />
+                  <span>Guía de inicio</span>
                 </NavLink>
                 <button
                   onClick={() => {

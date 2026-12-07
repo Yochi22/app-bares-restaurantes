@@ -240,6 +240,12 @@ try {
     assert.equal(s.orders["m-barra"].items.filter((i) => i.productId === "p-mojito").length, 1);
   });
 
+  await check("no se activa la facturación sin perfil y token", async () => {
+    const r = await cmd("settings.update", { settings: { fiscal: { enabled: true, driver: "imprenta_digital" } } }, admin);
+    assert.equal(r.json.ok, false);
+    assert.match(r.json.error, /perfil/);
+  });
+
   await check("el perfil y el token fiscal solo los carga admin", async () => {
     const r = await post("/api/fiscal/token", { token: "secreto-de-prueba" }, mgr);
     assert.equal(r.status, 403);

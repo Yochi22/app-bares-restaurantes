@@ -23,7 +23,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, r
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
-import { DEFAULT_SETTINGS, arqueo, buildDocument, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
+import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
 import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
 import { issueFiscal, validateProfile } from "./fiscal.mjs";
 
@@ -180,6 +180,11 @@ function seedDemo(s) {
     delete order.closedDaysAgo;
     order.openedAt = now() - Math.round(sale.openedDaysAgo * DAY);
     order.closedAt = now() - Math.round(sale.closedDaysAgo * DAY);
+    for (const pay of order.payments ?? []) {
+      if (VES_METHODS.has(pay.method) && !pay.originalMinor) {
+        Object.assign(pay, { currency: "VES", fxRateMicro: 365000, originalMinor: Math.round((pay.amountMinor * 365000) / 10_000) });
+      }
+    }
     s.orders[order.id] = order;
   }
 
@@ -912,6 +917,15 @@ const handlers = {
     const next = normalizeSettings(p.settings ?? {}, before);
     if (next.fiscal.enabled !== before.fiscal.enabled && staff?.role !== "admin") {
       throw new Error("solo administración activa o desactiva el módulo fiscal");
+    }
+    if (next.fiscal.enabled) {
+      if (next.fiscal.driver === "imprenta_digital" && (!s.fiscalProfile || !getSecret("fiscal_token"))) {
+        throw new Error("antes de activar: sube el perfil y el token de la imprenta digital");
+      }
+      if (next.fiscal.driver === "impresora_fiscal" && !FISCAL_SPOOL) {
+        throw new Error("antes de activar: arranca el servidor con --fiscal-spool (carpeta de la impresora fiscal)");
+      }
+      if (!next.business.rif) throw new Error("para facturar hace falta el RIF del local");
     }
     s.settings = next;
     const changes = [];
@@ -1718,6 +1732,7 @@ async function handleApi(req, res, url) {
     const target = state.settings.printers[kind];
     if (!target) return sendJson(res, 400, { ok: false, error: "esa impresora no está configurada" });
     const ok = await sendJob({ kind, data: testTicket(state.settings.business, target) });
+    broadcast();
     return sendJson(res, ok ? 200 : 502, ok ? { ok: true } : { ok: false, error: printStatus[kind]?.error });
   }
 

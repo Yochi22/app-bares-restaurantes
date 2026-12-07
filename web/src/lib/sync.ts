@@ -6,7 +6,8 @@
 // vuelve a bajar el estado autoritativo (rollback).
 
 import { bindRemote, useStore } from "./store";
-import type { CallRequest, CartItem, Category, FxRate, Mesa, Order, AuditEntry, Product, Role } from "./types";
+import { offlineQueue } from "./offline";
+import type { CallRequest, CartItem, Category, FiscalInfo, FxRate, Mesa, Order, AuditEntry, PrinterStatus, Product, Role, Settings, ZReport } from "./types";
 
 const API_KEY = "barralan-api";
 const STAFF_KEY = "barralan-staff-token";
@@ -25,6 +26,10 @@ interface Snapshot {
   categories: Category[];
   /** Tasa BCV del día (llega con el estado: la caja la puede mostrar al instante). */
   rate?: FxRate | null;
+  settings?: Settings;
+  zReports?: ZReport[];
+  printStatus?: { kitchen: PrinterStatus | null; receipt: PrinterStatus | null };
+  fiscalStatus?: FiscalInfo;
   /** El servidor dice qué alcance tiene este snapshot. */
   scope?: "staff" | "table" | "public";
   /** Mesa del cliente, solo si el servidor validó su token. */
@@ -181,6 +186,10 @@ function applySnapshot(snap: Partial<Snapshot>): void {
     products: snap.products ?? [],
     categories: snap.categories ?? [],
     rate: snap.rate ?? null,
+    settings: snap.settings ?? null,
+    zReports: snap.zReports ?? [],
+    printStatus: snap.printStatus ?? null,
+    fiscal: snap.fiscalStatus ?? null,
     viewerTable: typeof snap.viewerTable === "string" ? snap.viewerTable : null,
   });
   notify();
@@ -232,6 +241,7 @@ async function connect(): Promise<void> {
   const stream = new EventSource(url);
   source = stream;
   stream.addEventListener("open", () => {
+    void flushQueue();
     online = true;
     lastVersion = 0; // tras reconectar, el primer snapshot siempre se aplica
     notify();
@@ -255,12 +265,13 @@ async function connect(): Promise<void> {
 async function postCommand(
   type: string,
   payload: Record<string, unknown>,
+  eventId?: string,
 ): Promise<{ status: number; ok: boolean; error?: string; state?: Snapshot }> {
   const token = staffToken();
   const res = await fetch(apiUrl("/api/cmd"), {
     method: "POST",
     headers: { "content-type": "application/json", ...(token ? { "x-staff-token": token } : {}) },
-    body: JSON.stringify({ type, payload }),
+    body: JSON.stringify({ type, payload, eventId }),
   });
   const json = (await res.json()) as { ok: boolean; error?: string; state?: Snapshot };
   return { status: res.status, ...json };
@@ -286,36 +297,109 @@ export async function resync(): Promise<void> {
   }
 }
 
-async function command(type: string, payload: Record<string, unknown>): Promise<boolean> {
-  if (!server) return false;
+const QUEUEABLE = new Set([
+  "table.activate",
+  "table.assign",
+  "item.add",
+  "item.void",
+  "item.serve",
+  "call.ack",
+  "call.resolve",
+  "draft.add",
+  "draft.qty",
+  "draft.confirm",
+  "call.create",
+]);
+
+function newEventId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return "ev-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+type CommandResult = { ok: boolean; error?: string; offline?: boolean };
+
+async function command(type: string, payload: Record<string, unknown>, eventId = newEventId()): Promise<CommandResult> {
+  if (!server) return { ok: false, error: "sin servidor" };
   try {
-    const out = await postCommand(type, payload);
+    const out = await postCommand(type, payload, eventId);
     if (out.status === 401 && staffToken()) {
-      dropStaffSession(); // caducó o la revocaron: se vuelve a pedir el PIN
-      return false;
+      dropStaffSession();
+      return { ok: false, error: "sesión vencida" };
     }
     if (!out.ok) {
       lastError = out.error ?? "el servidor rechazó la operación";
       errorListeners.forEach((fn) => fn(lastError!));
       console.warn(`[sync] "${type}" rechazado: ${out.error ?? "sin detalle"}`);
       await resync();
-      return false;
+      return { ok: false, error: lastError };
     }
     if (out.state) applySnapshot(out.state);
     online = true;
     notify();
-    return true;
+    return { ok: true };
   } catch {
     online = false;
     notify();
-    return false;
+    return { ok: false, offline: true, error: "sin conexión con la caja" };
   }
+}
+
+let flushing = false;
+
+async function flushQueue(): Promise<void> {
+  if (flushing || !server) return;
+  flushing = true;
+  try {
+    for (;;) {
+      const next = await offlineQueue.peek();
+      if (!next) break;
+      const out = await command(next.type, next.payload, next.id);
+      if (out.offline) break;
+      await offlineQueue.remove(next.id);
+    }
+  } finally {
+    flushing = false;
+    pendingCount = await offlineQueue.count();
+    notify();
+  }
+}
+
+let pendingCount = 0;
+
+/** Comandos guardados en este dispositivo esperando a la caja. */
+export function pendingCommands(): number {
+  return pendingCount;
 }
 
 /** Notifica un cambio al servidor (la UI ya lo aplicó de forma optimista). */
 export function send(type: string, payload: Record<string, unknown> = {}): void {
   if (!server) return;
-  void command(type, payload);
+  if (!QUEUEABLE.has(type)) {
+    void command(type, payload);
+    return;
+  }
+  const id = newEventId();
+  void (async () => {
+    if (pendingCount > 0) {
+      await offlineQueue.add({ id, type, payload, at: Date.now() });
+      pendingCount = await offlineQueue.count();
+      notify();
+      void flushQueue();
+      return;
+    }
+    const out = await command(type, payload, id);
+    if (out.offline) {
+      await offlineQueue.add({ id, type, payload, at: Date.now() });
+      pendingCount = await offlineQueue.count();
+      notify();
+    }
+  })();
+}
+
+/** Comando con respuesta: para acciones de caja y gerencia que no se encolan. */
+export function request(type: string, payload: Record<string, unknown> = {}): Promise<CommandResult> {
+  return command(type, payload);
 }
 
 async function openStaffSession(path: string, name: string, pin: string): Promise<LoginResult> {
@@ -398,7 +482,7 @@ export async function joinTableRemote(ref: string, code: string): Promise<JoinRe
 
 /** Reinicia los datos de ejemplo (solo en servidor --demo). */
 export async function resetDemo(): Promise<boolean> {
-  return command("demo.reset", {});
+  return (await command("demo.reset", {})).ok;
 }
 
 let started = false;
@@ -438,6 +522,11 @@ export async function startSync(): Promise<void> {
   } else if (session && isStaffRole(session.role)) {
     dropStaffSession();
   }
+  pendingCount = await offlineQueue.count();
+  window.addEventListener("online", () => void flushQueue());
+  setInterval(() => {
+    if (pendingCount > 0) void flushQueue();
+  }, 5000);
   await connect();
   await resync();
   notify();

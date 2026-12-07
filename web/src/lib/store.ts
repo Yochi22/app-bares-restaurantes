@@ -10,13 +10,17 @@ import type {
   CallRequest,
   CartItem,
   Category,
+  FiscalInfo,
   FxRate,
   Mesa,
   Order,
   OrderItem,
   Payment,
+  PrinterStatus,
   Product,
   Session,
+  Settings,
+  ZReport,
 } from "./types";
 
 let seq = 1000;
@@ -88,6 +92,10 @@ interface AppState {
   categories: Category[];
   /** Tasa BCV del día (null = todavía no se cargó: la caja solo cobra divisas). */
   rate: FxRate | null;
+  settings: Settings | null;
+  zReports: ZReport[];
+  printStatus: { kitchen: PrinterStatus | null; receipt: PrinterStatus | null } | null;
+  fiscal: FiscalInfo | null;
   /** Mesa validada por el servidor para este dispositivo (null = no es cliente). */
   viewerTable: string | null;
 
@@ -137,6 +145,10 @@ export const useStore = create<AppState>()(
   products: catalog,
   categories: categoriesSeed,
   rate: null,
+  settings: null,
+  zReports: [],
+  printStatus: null,
+  fiscal: null,
   viewerTable: null,
 
   login: (role, name) => {
