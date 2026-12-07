@@ -37,6 +37,17 @@ export interface ServerInfo {
   version: number;
   urls: string[];
   staff: boolean;
+  role?: Role | null;
+  name?: string | null;
+  /** Local recién instalado: todavía no hay administrador. */
+  needsSetup?: boolean;
+}
+
+export interface LoginResult {
+  ok: boolean;
+  role?: Role;
+  name?: string;
+  error?: string;
 }
 
 export interface JoinResult {
@@ -54,8 +65,22 @@ let server: ServerInfo | null = null;
 let source: EventSource | null = null;
 let online = false;
 let lastVersion = 0;
-let reauthTried = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<Listener>();
+let lastError: string | null = null;
+const errorListeners = new Set<(msg: string) => void>();
+
+/** Avisos de comandos que el servidor rechazó (para mostrarlos, no solo en consola). */
+export function onCommandError(fn: (msg: string) => void): () => void {
+  errorListeners.add(fn);
+  return () => {
+    errorListeners.delete(fn);
+  };
+}
+
+export function hasServer(): boolean {
+  return server !== null;
+}
 
 function notify(): void {
   listeners.forEach((fn) => fn());
@@ -127,10 +152,12 @@ function clearClientSession(): void {
   }
 }
 
-/** Credenciales para las peticiones: personal primero, si no la mesa. */
+/**
+ * Parámetros de la mesa del cliente. El token de personal NUNCA va en la URL:
+ * viaja en la cabecera x-staff-token (y el push usa un ticket de un solo uso).
+ */
 function authQuery(): string {
-  const token = staffToken();
-  if (token) return `?staff=${encodeURIComponent(token)}`;
+  if (staffToken()) return "";
   const client = clientSession();
   if (client) return `?m=${encodeURIComponent(client.tableId)}&t=${encodeURIComponent(client.token)}`;
   return "";
@@ -159,28 +186,64 @@ function applySnapshot(snap: Partial<Snapshot>): void {
   notify();
 }
 
-function connect(): void {
+/** La sesión de personal ya no vale (caducó, la revocaron, cambió el PIN): fuera. */
+function dropStaffSession(): void {
+  try {
+    localStorage.removeItem(STAFF_KEY);
+  } catch {
+    /* noop */
+  }
+  useStore.setState({ session: null });
+  notify();
+}
+
+function scheduleReconnect(ms = 2500): void {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, ms);
+}
+
+async function connect(): Promise<void> {
   source?.close();
-  reauthTried = false;
-  source = new EventSource(apiUrl("/api/events"));
-  source.addEventListener("open", () => {
+  source = null;
+  let url = apiUrl("/api/events");
+  const token = staffToken();
+  if (token) {
+    // Ticket de un solo uso: así el token de personal no queda en ninguna URL.
+    try {
+      const res = await fetch(`${base}/api/events/ticket`, { method: "POST", headers: { "x-staff-token": token } });
+      if (res.status === 401) {
+        dropStaffSession();
+        url = apiUrl("/api/events");
+      } else {
+        const json = (await res.json()) as { ticket?: string };
+        if (!json.ticket) throw new Error("sin ticket");
+        url = `${base}/api/events?ticket=${encodeURIComponent(json.ticket)}`;
+      }
+    } catch {
+      online = false;
+      notify();
+      scheduleReconnect();
+      return;
+    }
+  }
+  const stream = new EventSource(url);
+  source = stream;
+  stream.addEventListener("open", () => {
     online = true;
     lastVersion = 0; // tras reconectar, el primer snapshot siempre se aplica
-    reauthTried = false;
     notify();
   });
-  source.addEventListener("error", () => {
+  stream.addEventListener("error", () => {
     online = false;
     notify();
-    // La sesión de personal pudo caducar (12 h) o el servidor reiniciarse:
-    // se reabre una vez y el stream se reconecta solo.
-    const session = useStore.getState().session;
-    if (!reauthTried && session && isStaffRole(session.role) && staffToken()) {
-      reauthTried = true;
-      void staffLogin(session.role, session.name);
-    }
+    // El ticket ya se gastó: se cierra y se pide uno nuevo para reconectar.
+    stream.close();
+    if (source === stream) scheduleReconnect();
   });
-  source.addEventListener("state", (ev) => {
+  stream.addEventListener("state", (ev) => {
     try {
       applySnapshot(JSON.parse((ev as MessageEvent).data) as Snapshot);
     } catch {
@@ -197,7 +260,7 @@ async function postCommand(
   const res = await fetch(apiUrl("/api/cmd"), {
     method: "POST",
     headers: { "content-type": "application/json", ...(token ? { "x-staff-token": token } : {}) },
-    body: JSON.stringify({ type, payload, actor: useStore.getState().session?.name ?? "sistema" }),
+    body: JSON.stringify({ type, payload }),
   });
   const json = (await res.json()) as { ok: boolean; error?: string; state?: Snapshot };
   return { status: res.status, ...json };
@@ -212,11 +275,7 @@ export async function resync(): Promise<void> {
       headers: token ? { "x-staff-token": token } : {},
     });
     if (res.status === 401) {
-      // La sesión del personal caducó: se reabre y se reintenta una vez.
-      const session = useStore.getState().session;
-      if (session && isStaffRole(session.role) && (await staffLogin(session.role, session.name))) {
-        await resync();
-      }
+      dropStaffSession();
       return;
     }
     if (!res.ok) return;
@@ -230,15 +289,14 @@ export async function resync(): Promise<void> {
 async function command(type: string, payload: Record<string, unknown>): Promise<boolean> {
   if (!server) return false;
   try {
-    let out = await postCommand(type, payload);
-    if (out.status === 401) {
-      // La sesión de personal caducó (o el servidor se reinició): se reabre sola.
-      const session = useStore.getState().session;
-      if (session && isStaffRole(session.role) && (await staffLogin(session.role, session.name))) {
-        out = await postCommand(type, payload);
-      }
+    const out = await postCommand(type, payload);
+    if (out.status === 401 && staffToken()) {
+      dropStaffSession(); // caducó o la revocaron: se vuelve a pedir el PIN
+      return false;
     }
     if (!out.ok) {
+      lastError = out.error ?? "el servidor rechazó la operación";
+      errorListeners.forEach((fn) => fn(lastError!));
       console.warn(`[sync] "${type}" rechazado: ${out.error ?? "sin detalle"}`);
       await resync();
       return false;
@@ -260,34 +318,61 @@ export function send(type: string, payload: Record<string, unknown> = {}): void 
   void command(type, payload);
 }
 
-/** Abre sesión de personal contra el servidor (necesaria para PIN, cobros, anulaciones). */
-export async function staffLogin(role: Role, name: string): Promise<boolean> {
-  if (!server) return false;
+async function openStaffSession(path: string, name: string, pin: string): Promise<LoginResult> {
+  if (!server) return { ok: false, error: "sin conexión con el servidor" };
   try {
-    const res = await fetch(`${base}/api/staff/login`, {
+    const res = await fetch(`${base}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ role, name }),
+      body: JSON.stringify({ name, pin }),
     });
-    const json = (await res.json()) as { ok: boolean; token?: string; state?: Snapshot };
-    if (!json.ok || !json.token) return false;
+    const json = (await res.json()) as { ok: boolean; token?: string; role?: Role; name?: string; error?: string; state?: Snapshot };
+    if (!json.ok || !json.token || !json.role) return { ok: false, error: json.error ?? "no se pudo entrar" };
     localStorage.setItem(STAFF_KEY, json.token);
     clearClientSession(); // este dispositivo pasa a ser de personal
+    useStore.setState({ session: { role: json.role, name: json.name ?? name } });
+    if (server) server = { ...server, needsSetup: false };
     if (json.state) applySnapshot(json.state);
-    connect(); // reconecta para recibir la vista con PIN de mesa
-    return true;
+    void connect(); // reconecta para recibir la vista de personal
+    return { ok: true, role: json.role, name: json.name };
   } catch {
-    return false;
+    return { ok: false, error: "sin conexión con el servidor" };
   }
 }
 
+/** Entra con nombre + PIN. El rol lo decide el servidor, no este dispositivo. */
+export function staffLogin(name: string, pin: string): Promise<LoginResult> {
+  return openStaffSession("/api/staff/login", name, pin);
+}
+
+/** Primer arranque del local: crea al administrador y entra. */
+export function setupFirstAdmin(name: string, pin: string): Promise<LoginResult> {
+  return openStaffSession("/api/staff/setup", name, pin);
+}
+
 export function staffLogout(): void {
+  const token = staffToken();
+  if (token && server) {
+    void fetch(`${base}/api/staff/logout`, { method: "POST", headers: { "x-staff-token": token } }).catch(() => {});
+  }
   try {
     localStorage.removeItem(STAFF_KEY);
   } catch {
     /* noop */
   }
-  if (server) connect();
+  if (server) void connect();
+}
+
+/** Peticiones autenticadas de personal fuera del canal de comandos (equipo, etc.). */
+export async function staffFetch<T>(path: string, body?: Record<string, unknown>): Promise<T & { ok: boolean; error?: string }> {
+  const token = staffToken();
+  const res = await fetch(`${base}${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { "content-type": "application/json", ...(token ? { "x-staff-token": token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) dropStaffSession();
+  return (await res.json()) as T & { ok: boolean; error?: string };
 }
 
 /** Une al cliente a la sesión de su mesa validando el PIN en el SERVIDOR. */
@@ -303,7 +388,7 @@ export async function joinTableRemote(ref: string, code: string): Promise<JoinRe
     if (result.ok && result.tableId && result.token) {
       // El token queda SOLO en este dispositivo; nunca viaja en el estado público.
       saveClientSession(result.tableId, result.token);
-      connect(); // reabre el push ya como mesa: recibe únicamente su cuenta
+      void connect(); // reabre el push ya como mesa: recibe únicamente su cuenta
     }
     return result;
   } catch {
@@ -325,9 +410,6 @@ export async function startSync(): Promise<void> {
 
   bindRemote({
     command: send,
-    login: (role, name) => {
-      void staffLogin(role, name);
-    },
     logout: staffLogout,
   });
 
@@ -339,7 +421,8 @@ export async function startSync(): Promise<void> {
 
   let info: ServerInfo;
   try {
-    const res = await fetch(`${base}/api/health`, { cache: "no-store" });
+    const token = staffToken();
+    const res = await fetch(`${base}/api/health`, { cache: "no-store", headers: token ? { "x-staff-token": token } : {} });
     if (!res.ok) return;
     info = (await res.json()) as ServerInfo;
   } catch {
@@ -348,11 +431,14 @@ export async function startSync(): Promise<void> {
 
   server = info;
   useStore.setState({ viewerTable: null }); // nunca se confía en un valor guardado
+  // El rol lo dice el servidor según el token, nunca lo guardado en el navegador.
   const session = useStore.getState().session;
-  if (session && isStaffRole(session.role) && !staffToken()) {
-    await staffLogin(session.role, session.name);
+  if (info.staff && info.role) {
+    useStore.setState({ session: { role: info.role, name: info.name ?? session?.name ?? "" } });
+  } else if (session && isStaffRole(session.role)) {
+    dropStaffSession();
   }
-  connect();
+  await connect();
   await resync();
   notify();
 }

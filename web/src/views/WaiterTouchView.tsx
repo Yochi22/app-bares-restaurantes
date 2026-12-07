@@ -48,7 +48,7 @@ export default function WaiterTouchView() {
   const [newZone, setNewZone] = useState("Salón");
   const [newCapacity, setNewCapacity] = useState(4);
 
-  const canManage = session?.role === "manager";
+  const canManage = session?.role === "manager" || session?.role === "admin";
   const myName = session?.name ?? "";
   /** "Mis mesas": el mesero ve solo las mesas que atiende (útil con varios meseros). */
   const [onlyMine, setOnlyMine] = useState(false);
@@ -156,14 +156,20 @@ export default function WaiterTouchView() {
                 }}
                 className={cn(
                   "cursor-pointer transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  isOpen ? "border-emerald-300 bg-emerald-50/40 hover:shadow-md" : "hover:shadow-md",
+                  isOpen
+                    ? "border-primary bg-primary text-primary-foreground [&_.text-muted-foreground]:text-white/55"
+                    : "border-dashed bg-transparent shadow-none hover:border-foreground/30",
                 )}
               >
                 <CardContent className="flex flex-col items-start gap-2 p-4">
                   <div className="flex w-full items-center justify-between gap-2">
-                    <p className="font-semibold">{m.label}</p>
+                    <p className="display text-lg">{m.label}</p>
                     <div className="flex items-center gap-1">
-                      <Badge variant={isOpen ? "success" : "secondary"}>{isOpen ? "Abierta" : "Cerrada"}</Badge>
+                      {isOpen ? (
+                        <span className="live-dot" aria-label="Abierta" />
+                      ) : (
+                        <span className="text-xs text-muted-foreground">libre</span>
+                      )}
                       {canManage && !isOpen && (
                         <button
                           aria-label={`Eliminar ${m.label}`}
@@ -183,7 +189,7 @@ export default function WaiterTouchView() {
                     <p className="text-[11px] text-muted-foreground">
                       {m.waiter ? (
                         <>
-                          Mesero: <span className="font-medium text-foreground">{m.waiter}</span>
+                          Mesero: <span className="font-semibold text-white">{m.waiter}</span>
                         </>
                       ) : (
                         "Sin mesero asignado"
@@ -192,10 +198,10 @@ export default function WaiterTouchView() {
                   )}
                   {isOpen ? (
                     <div className="w-full space-y-1.5">
-                      <div className="flex items-center justify-between rounded-lg border bg-card px-2 py-1.5 text-xs">
-                        <span className="text-muted-foreground">PIN de mesa</span>
+                      <div className="flex items-center justify-between rounded-md bg-white/10 px-2 py-1.5 text-xs">
+                        <span className="text-muted-foreground">PIN</span>
                         <span className="flex items-center gap-1">
-                          <span className="font-mono text-sm font-semibold tracking-wider">{m.joinCode ?? "—"}</span>
+                          <span className="num text-base font-semibold tracking-[0.2em] text-brand">{m.joinCode ?? "—"}</span>
                           <button
                             type="button"
                             aria-label={`Generar nuevo PIN para ${m.label}`}
@@ -203,22 +209,19 @@ export default function WaiterTouchView() {
                               e.stopPropagation();
                               rotateJoinCode(m.id);
                             }}
-                            className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            className="rounded p-0.5 text-white/50 transition-colors hover:bg-white/10 hover:text-white"
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
                           </button>
                         </span>
                       </div>
-                      <div className="flex items-center justify-between rounded-lg bg-card px-2 py-1.5 text-xs">
-                        <span className="text-muted-foreground">Cuenta</span>
-                        <span className="font-mono text-sm font-semibold">{formatMinor(totalMinor)}</span>
-                      </div>
+                      <p className="num pt-1 text-2xl font-semibold">{formatMinor(totalMinor)}</p>
                       <p className="text-xs text-muted-foreground">
                         {activeItems.length} ítems · {pendingCount > 0 ? `${pendingCount} por servir` : "todo servido"}
                       </p>
                       <Button
                         size="sm"
-                        variant="outline"
+                        variant="secondary"
                         className="w-full"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -231,7 +234,7 @@ export default function WaiterTouchView() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="w-full text-xs"
+                          className="w-full text-xs text-white/70 hover:bg-white/10 hover:text-white"
                           onClick={(e) => {
                             e.stopPropagation();
                             assignTable(m.id, myName);

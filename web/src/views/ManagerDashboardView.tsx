@@ -17,6 +17,7 @@ import { AppShell } from "@/components/AppShell";
 import { AlertsStrip } from "@/components/AlertsStrip";
 import { FxRateCard } from "@/components/FxRateCard";
 import { ProductThumb } from "@/components/ProductThumb";
+import { TeamCard } from "@/components/TeamCard";
 import { Badge } from "@/components/ui/badge";
 import { formatMinor } from "@/lib/money";
 import { useAlertNotifications } from "@/lib/notify";
@@ -90,38 +91,35 @@ export default function ManagerDashboardView() {
     <AppShell>
       <div className="space-y-6">
         <header>
-          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">
-            ¡Hola, {session?.name ?? "equipo"}!
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Este es el resumen de tu negocio de los últimos días.
+          <p className="eyebrow">
+            {new Date(now).toLocaleDateString("es-VE", { weekday: "long", day: "numeric", month: "long" })}
           </p>
+          <h1 className="display mt-1 text-3xl md:text-4xl">Cómo va el local</h1>
         </header>
 
         <AlertsStrip className="mb-0" />
 
         <FxRateCard />
 
-        <div className="flex flex-col items-start gap-4 rounded-3xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-card p-5 sm:flex-row sm:items-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-emerald-600 shadow-sm">
-            <FileBarChart2 className="h-6 w-6" />
-          </div>
-          <div className="flex flex-1 flex-wrap items-center gap-3">
-            <p className="font-semibold">¡Tu resumen semanal está listo!</p>
-            <span className="rounded-full border bg-white px-3 py-1 text-xs text-muted-foreground">
+        <TeamCard />
+
+        <div className="flex flex-col items-start gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
+          <div className="flex flex-1 flex-wrap items-baseline gap-3">
+            <p className="font-semibold">Semana</p>
+            <span className="num text-sm text-muted-foreground">
               {weekStart} – {weekEnd}
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => exportCsv(data.closed, mesas)}
-              className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
             >
               <Download className="h-4 w-4" /> Exportar CSV
             </button>
             <Link
               to="/admin/ventas"
-              className="inline-flex items-center gap-2 rounded-xl border bg-background px-4 py-2 text-sm font-medium shadow-sm transition-colors hover:bg-accent"
+              className="inline-flex items-center gap-2 rounded-lg border bg-background px-4 py-2 text-sm font-semibold transition-colors hover:bg-accent"
             >
               Reporte completo
             </Link>
@@ -247,45 +245,32 @@ export default function ManagerDashboardView() {
   );
 }
 
-const tones = {
-  emerald: { bar: "from-emerald-400 to-teal-500", chip: "bg-emerald-50 text-emerald-600" },
-  sky: { bar: "from-sky-400 to-blue-500", chip: "bg-sky-50 text-sky-600" },
-  amber: { bar: "from-amber-400 to-orange-500", chip: "bg-amber-50 text-amber-600" },
-  teal: { bar: "from-teal-400 to-emerald-500", chip: "bg-teal-50 text-teal-600" },
-} as const;
+const tones = { emerald: "", sky: "", amber: "", teal: "" } as const;
 
+/** Cifra grande, etiqueta pequeña, variación sobria. Sin iconitos de adorno. */
 function Kpi({
   label,
   value,
   delta,
   hint,
-  icon: Icon,
-  tone,
 }: {
   label: string;
   value: string;
   delta: number | null;
   hint: string;
-  icon: LucideIcon;
-  tone: keyof typeof tones;
+  icon?: LucideIcon;
+  tone?: keyof typeof tones;
 }) {
-  const t = tones[tone];
   return (
-    <div className="relative overflow-hidden rounded-2xl border bg-card p-5 shadow-sm">
-      <div className={cn("absolute inset-y-0 left-0 w-1 bg-gradient-to-b", t.bar)} />
-      <div className="flex items-start justify-between">
-        <p className="text-sm font-semibold text-slate-700">{label}</p>
-        <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg", t.chip)}>
-          <Icon className="h-4 w-4" />
-        </span>
-      </div>
-      <p className="mt-3 font-mono text-2xl font-bold tracking-tight">{value}</p>
-      <div className="mt-1 flex items-center gap-1.5 text-xs">
+    <div className="rounded-xl border bg-card p-5">
+      <p className="eyebrow">{label}</p>
+      <p className="num mt-3 text-3xl font-semibold tracking-tight">{value}</p>
+      <div className="mt-2 flex items-center gap-1.5 text-xs">
         {delta != null && (
           <span
             className={cn(
-              "inline-flex items-center gap-0.5 font-semibold",
-              delta >= 0 ? "text-emerald-600" : "text-rose-600",
+              "num inline-flex items-center gap-0.5 font-semibold",
+              delta >= 0 ? "text-brand" : "text-destructive",
             )}
           >
             {delta >= 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}

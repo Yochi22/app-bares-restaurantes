@@ -3,15 +3,28 @@ import "sweetalert2/dist/sweetalert2.min.css";
 
 // SweetAlert2 con tema BarraLAN (esmeralda, esquinas redondeadas).
 export const swal = Swal.mixin({
-  confirmButtonColor: "#10b981",
-  cancelButtonColor: "#64748b",
+  confirmButtonColor: "#161a22",
+  cancelButtonColor: "#e5e7eb",
   background: "#ffffff",
-  color: "#1f2937",
+  color: "#161a22",
+  iconColor: "#10b981",
   customClass: {
-    popup: "font-sans rounded-2xl",
-    title: "text-slate-800 font-semibold",
+    popup: "font-sans rounded-xl",
+    title: "font-bold tracking-tight",
+    cancelButton: "!text-slate-700",
   },
 });
+
+/** Avisos de salón: franja de tinta, sin iconos de sistema operativo. */
+const toastBase = {
+  toast: true,
+  position: "top-end" as const,
+  showConfirmButton: false,
+  background: "#161a22",
+  color: "#ffffff",
+  iconColor: "#10b981",
+  customClass: { popup: "font-sans rounded-lg !shadow-xl", title: "!text-sm !font-semibold" },
+};
 
 export function toastSuccess(title: string) {
   return swal.fire({ icon: "success", title, timer: 1800, showConfirmButton: false });
@@ -19,27 +32,12 @@ export function toastSuccess(title: string) {
 
 /** Confirmación breve que no tapa la pantalla (servir un ítem, por ejemplo). */
 export function toastDone(title: string) {
-  return swal.fire({
-    toast: true,
-    position: "top-end",
-    icon: "success",
-    title,
-    timer: 1500,
-    showConfirmButton: false,
-  });
+  return Swal.fire({ ...toastBase, icon: "success", title, timer: 1500 });
 }
 
 /** Aviso no bloqueante para eventos del salón (mesa que llama, pedido nuevo…). */
 export function toastAlert(title: string) {
-  return swal.fire({
-    toast: true,
-    position: "top-end",
-    icon: "info",
-    title,
-    timer: 4000,
-    timerProgressBar: true,
-    showConfirmButton: false,
-  });
+  return Swal.fire({ ...toastBase, iconColor: "#f5b544", icon: "warning", title, timer: 4000, timerProgressBar: true });
 }
 
 export function confirmDialog(

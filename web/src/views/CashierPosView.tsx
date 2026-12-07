@@ -146,24 +146,26 @@ export default function CashierPosView() {
             })}
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Cuenta {activeMesa?.label}</CardTitle>
-              <p className="text-xs text-muted-foreground">
-                {activeMesa?.waiter ? `Atiende: ${activeMesa.waiter}` : "Mesa sin mesero asignado"}
-              </p>
-            </CardHeader>
-            <CardContent className="space-y-2">
+          <section className="ticket rounded-t-xl border-x border-t px-6 pt-5 shadow-sm">
+            <div className="mb-4 flex items-end justify-between">
+              <div>
+                <p className="eyebrow">{activeMesa?.waiter ? `Atiende ${activeMesa.waiter}` : "Sin mesero asignado"}</p>
+                <h2 className="display mt-1 text-2xl">{activeMesa?.label}</h2>
+              </div>
+              <span className="num text-xs text-muted-foreground">{activeOrder?.id}</span>
+            </div>
+            <div className="space-y-2">
               {activeOrder?.items.filter((i) => i.status !== "voided").map((i) => (
-                <div key={i.id} className="flex items-center justify-between text-sm">
-                  <span>{i.qty}× {i.name}</span>
-                  <span className="font-mono">{formatMinor(i.unitPriceMinor * i.qty)}</span>
+                <div key={i.id} className="flex items-baseline gap-3 text-sm">
+                  <span className="num w-7 text-muted-foreground">{i.qty}×</span>
+                  <span className="flex-1">{i.name}</span>
+                  <span className="num">{formatMinor(i.unitPriceMinor * i.qty)}</span>
                 </div>
               ))}
-              <div className="flex items-center justify-between border-t pt-3 font-semibold">
+              <div className="rule-dashed flex items-center justify-between pt-3 font-semibold">
                 <span>Total</span>
                 <span className="text-right">
-                  <span className="font-mono text-lg text-emerald-700">{formatMinor(total)}</span>
+                  <span className="num text-3xl">{formatMinor(total)}</span>
                   {rateMicro && (
                     <span className="block font-mono text-xs text-muted-foreground">
                       {formatBs(usdMinorToBsMinor(total, rateMicro))}
@@ -171,8 +173,8 @@ export default function CashierPosView() {
                   )}
                 </span>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+          </section>
         </section>
 
         <section className="space-y-4">
@@ -300,7 +302,7 @@ export default function CashierPosView() {
                 {change > 0 && <div className="flex justify-between text-emerald-600"><span>Cambio</span><span className="font-mono">{formatMinor(change)}</span></div>}
               </div>
 
-              <Button className="w-full" disabled={!canPay} onClick={doPay}>
+              <Button variant="brand" size="lg" className="w-full" disabled={!canPay} onClick={doPay}>
                 <ReceiptText className="h-4 w-4" /> Cobrar {formatMinor(total)}
               </Button>
               {missingRate && (

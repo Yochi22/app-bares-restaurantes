@@ -13,6 +13,8 @@ export default {
       },
       colors: {
         border: "hsl(var(--border))",
+        brand: { DEFAULT: "hsl(var(--brand))", foreground: "hsl(var(--brand-foreground))" },
+        paper: "hsl(var(--paper))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",

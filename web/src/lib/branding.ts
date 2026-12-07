@@ -28,7 +28,7 @@ export const useBranding = create<BrandingState>((set) => ({
   licensed: false,
   setBranding: (name, accentHsl) => {
     // Aplica el acento en vivo sobre las variables CSS del tema.
-    document.documentElement.style.setProperty("--primary", accentHsl);
+    document.documentElement.style.setProperty("--brand", accentHsl);
     document.documentElement.style.setProperty("--ring", accentHsl);
     set({ name, accentHsl });
   },

@@ -149,8 +149,6 @@ export const useStore = create<AppState>()(
         ...s.audit,
       ],
     }));
-    bridge?.login?.(role, name);
-    remote("audit.note", { action: "login", entity: "session" });
   },
 
   logout: () => {

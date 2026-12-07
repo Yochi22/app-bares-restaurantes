@@ -136,45 +136,37 @@ export default function ClientCatalogView() {
   const qtyOf = (productId: string) => draft.find((c) => c.productId === productId)?.qty ?? 0;
 
   const doConfirm = async () => {
+    // El panel (Radix) bloquea los toques fuera de él: se cierra antes de preguntar.
+    setSheetOpen(false);
     const result = await confirmDialog(
       "¿Confirmar esta ronda?",
       "Los ítems quedarán bloqueados y se enviarán a barra/cocina. No podrás editarlos después.",
       "Confirmar ronda",
     );
-    if (!result.isConfirmed) return;
+    if (!result.isConfirmed) {
+      setSheetOpen(true);
+      return;
+    }
     await confirmRound(tableId, token);
-    setSheetOpen(false);
     toastSuccess("Ronda enviada");
   };
 
   return (
     <div className="min-h-screen bg-background pb-28">
-      <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm">
-              <Store className="h-5 w-5" />
-            </div>
-            <div className="leading-tight">
-              <p className="font-semibold">{brandName}</p>
-              <p className="text-xs text-muted-foreground">
-                {mesa.label} · {mesa.zone}
-              </p>
-            </div>
+      <header className="sticky top-0 z-30 border-b bg-background/90 backdrop-blur">
+        <div className="mx-auto flex max-w-3xl items-end justify-between gap-3 px-4 pb-2 pt-4">
+          <div className="min-w-0">
+            <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+              {authorized ? <span className="live-dot" /> : <Lock className="h-3 w-3" />}
+              <span className="truncate">{brandName}</span>
+            </p>
+            <h1 className="display mt-1 truncate text-[1.75rem]">{mesa.label}</h1>
           </div>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
-              authorized
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-amber-200 bg-amber-50 text-amber-700",
-            )}
-          >
-            {authorized ? <Check className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-            {authorized ? "Cuenta activa" : "Solo lectura"}
+          <span className="num shrink-0 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground">
+            {authorized ? "CUENTA ABIERTA" : "SOLO LECTURA"}
           </span>
         </div>
-        <div className="mx-auto flex max-w-5xl gap-2 overflow-x-auto px-4 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="mx-auto flex max-w-3xl gap-5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <Chip active={cat === "all"} onClick={() => setCat("all")}>
             Todo
           </Chip>
@@ -185,14 +177,14 @@ export default function ClientCatalogView() {
           ))}
         </div>
       </header>
-      <main className="mx-auto max-w-5xl space-y-5 px-4 py-5">
+      <main className="mx-auto max-w-3xl space-y-6 px-4 py-5">
         {!authorized && (
-          <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+          <section className="rounded-xl bg-primary p-5 text-primary-foreground">
             <div className="flex items-start gap-3">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-brand" />
               <div className="text-sm">
-                <p className="font-semibold text-amber-900">Ingresa el PIN de la mesa</p>
-                <p className="mt-0.5 text-amber-800/80">
+                <p className="text-base font-bold">Pide el PIN a tu mesero</p>
+                <p className="mt-0.5 text-white/60">
                   El mesero te lo dicta al activar la cuenta de {mesa.label}.
                 </p>
               </div>
@@ -208,44 +200,43 @@ export default function ClientCatalogView() {
                 autoComplete="one-time-code"
                 placeholder="PIN"
                 aria-label="PIN de la mesa"
-                className="h-11 w-28 rounded-xl border bg-background px-3 text-center font-mono text-lg tracking-[0.4em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="num h-12 w-32 rounded-lg border-0 bg-white/10 px-3 text-center text-xl tracking-[0.45em] text-white placeholder:text-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
-              <Button className="h-11" onClick={doJoin} disabled={pin.length < 4}>
+              <Button variant="brand" className="h-12 flex-1" onClick={doJoin} disabled={pin.length < 4}>
                 Entrar a la mesa
               </Button>
             </div>
-            {pinError && <p className="mt-2 text-xs font-medium text-amber-900">{pinError}</p>}
-            <p className="mt-2 text-xs text-amber-800/70">
+            {pinError && <p className="mt-2 text-xs font-medium text-rose-300">{pinError}</p>}
+            <p className="mt-3 text-xs text-white/45">
               Cada visita usa un PIN distinto; por eso el QR de la mesa nunca cambia.
             </p>
           </section>
         )}
 
         {confirmed.length > 0 && (
-          <section className="rounded-2xl border bg-card shadow-sm">
-            <div className="flex items-center justify-between px-4 py-3">
-              <div className="flex items-center gap-2">
-                <ReceiptText className="h-4 w-4 text-emerald-600" />
-                <h2 className="text-sm font-semibold">Tu consumo</h2>
-                <Badge variant="secondary">{confirmedCount} ítems</Badge>
-              </div>
-              <span className="font-mono text-sm font-semibold text-emerald-700">{formatMinor(confirmedTotal)}</span>
+          <section className="ticket rounded-t-lg border-x border-t px-4 pt-4 shadow-sm">
+            <div className="flex items-baseline justify-between">
+              <h2 className="eyebrow">Tu cuenta · {confirmedCount} ítems</h2>
+              <span className="num text-xs text-muted-foreground">{mesa.stationId}</span>
             </div>
-            <ul className="divide-y border-t">
+            <ul className="mt-3 space-y-2">
               {confirmed.map((i) => (
-                <li key={i.id} className="flex items-center justify-between gap-2 px-4 py-2 text-sm">
-                  <span className="truncate">
-                    {i.qty}× {i.name}
+                <li key={i.id} className="flex items-baseline gap-2 text-sm">
+                  <span className="num w-6 shrink-0 text-muted-foreground">{i.qty}×</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{i.name}</span>
+                    <span className={cn("text-xs", i.status === "served" ? "text-brand" : "text-amber-600")}>
+                      {i.status === "served" ? "✓ servido" : "● en barra"}
+                    </span>
                   </span>
-                  <span className="flex items-center gap-2">
-                    <Badge variant={i.status === "served" ? "success" : "warning"}>
-                      {i.status === "served" ? "Servido" : "En preparación"}
-                    </Badge>
-                    <span className="font-mono text-muted-foreground">{formatMinor(i.unitPriceMinor * i.qty)}</span>
-                  </span>
+                  <span className="num shrink-0">{formatMinor(i.unitPriceMinor * i.qty)}</span>
                 </li>
               ))}
             </ul>
+            <div className="rule-dashed mt-3 flex items-baseline justify-between pt-3">
+              <span className="text-sm font-semibold">Total</span>
+              <span className="num text-xl font-semibold">{formatMinor(confirmedTotal)}</span>
+            </div>
           </section>
         )}
 
@@ -253,7 +244,7 @@ export default function ClientCatalogView() {
           <div className="grid grid-cols-2 gap-2">
             <Button
               variant="outline"
-              className="h-11"
+              className="h-12"
               onClick={() => {
                 callWaiter(mesa.id, "call_waiter", token);
                 toastSuccess("Mesero avisado");
@@ -263,7 +254,7 @@ export default function ClientCatalogView() {
             </Button>
             <Button
               variant="outline"
-              className="h-11"
+              className="h-12"
               onClick={() => {
                 callWaiter(mesa.id, "bill_request", token);
                 toastSuccess("Cuenta solicitada");
@@ -274,8 +265,8 @@ export default function ClientCatalogView() {
           </div>
         )}
         <div className="flex items-end justify-between">
-          <h2 className="text-lg font-semibold">Menú</h2>
-          <p className="text-xs text-muted-foreground">{filtered.length} productos</p>
+          <h2 className="display text-2xl">La carta</h2>
+          <p className="num text-xs text-muted-foreground">{filtered.length} opciones</p>
         </div>
 
         {filtered.length === 0 ? (
@@ -284,81 +275,70 @@ export default function ClientCatalogView() {
             <p className="mt-2 text-sm">No hay productos en esta categoría.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <ul className="divide-y rounded-xl border bg-card">
             {filtered.map((p) => {
               const qty = qtyOf(p.id);
+              const catName = categories.find((c) => c.id === p.categoryId)?.name;
               return (
-                <div
-                  key={p.id}
-                  className="overflow-hidden rounded-2xl border bg-card shadow-sm transition-shadow hover:shadow-md"
-                >
-                  <ProductThumb name={p.name} imageUrl={p.imageUrl} className="h-28 w-full text-xl" rounded="rounded-none" />
-                  <div className="space-y-2 p-3">
-                    <p className="truncate text-sm font-semibold">{p.name}</p>
-                    <p className="truncate text-xs text-muted-foreground">{p.description}</p>
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <span className="font-mono text-sm font-semibold text-emerald-700">{formatMinor(p.priceMinor)}</span>
-                      {!authorized ? (
-                        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                          <Lock className="h-3.5 w-3.5" />
-                        </span>
-                      ) : qty === 0 ? (
-                        <Button size="sm" className="h-8" onClick={() => addToDraft(tableId, p.id, token)}>
-                          <Plus className="h-4 w-4" /> Añadir
-                        </Button>
-                      ) : (
-                        <div className="flex items-center gap-1 rounded-full border">
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 rounded-full"
-                            aria-label={`Quitar ${p.name}`}
-                            onClick={() => setDraftQty(tableId, p.id, qty - 1, token)}
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </Button>
-                          <span className="w-5 text-center font-mono text-sm">{qty}</span>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 rounded-full"
-                            aria-label={`Agregar ${p.name}`}
-                            onClick={() => addToDraft(tableId, p.id, token)}
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      )}
-                    </div>
+                <li key={p.id} className={cn("flex items-center gap-3 p-3", qty > 0 && "bg-brand/[0.04]")}>
+                  <ProductThumb name={p.name} imageUrl={p.imageUrl} hint={catName} className="h-16 w-16 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold leading-tight">{p.name}</p>
+                    {p.description && <p className="truncate text-xs text-muted-foreground">{p.description}</p>}
+                    <p className="num mt-1 text-sm font-medium">{formatMinor(p.priceMinor)}</p>
                   </div>
-                </div>
+                  {!authorized ? null : qty === 0 ? (
+                    <Button
+                      size="icon"
+                      variant="outline"
+                      className="h-11 w-11 shrink-0 rounded-full"
+                      aria-label={`Añadir ${p.name}`}
+                      onClick={() => addToDraft(tableId, p.id, token)}
+                    >
+                      <Plus className="h-5 w-5" />
+                    </Button>
+                  ) : (
+                    <div className="flex shrink-0 items-center rounded-full bg-primary text-primary-foreground">
+                      <button
+                        className="flex h-11 w-10 items-center justify-center"
+                        aria-label={`Quitar ${p.name}`}
+                        onClick={() => setDraftQty(tableId, p.id, qty - 1, token)}
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <span className="num w-5 text-center text-sm font-semibold">{qty}</span>
+                      <button
+                        className="flex h-11 w-10 items-center justify-center"
+                        aria-label={`Agregar ${p.name}`}
+                        onClick={() => addToDraft(tableId, p.id, token)}
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </li>
               );
             })}
-          </div>
+          </ul>
         )}
       </main>
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 backdrop-blur">
-        <div className="mx-auto max-w-5xl px-4 py-3">
+      <div className="fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent pt-4">
+        <div className="mx-auto max-w-3xl px-4 py-3">
           {authorized ? (
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setSheetOpen(true)}
-                disabled={draftCount === 0}
-                className="flex flex-1 items-center gap-2 rounded-xl border bg-card px-4 py-2.5 text-left shadow-sm disabled:opacity-60"
-              >
-                <ShoppingBag className="h-5 w-5 text-emerald-700" />
-                <span className="font-semibold">
-                  {draftCount} {draftCount === 1 ? "ítem" : "ítems"}
-                </span>
-                <span className="font-mono text-sm text-muted-foreground">{formatMinor(draftTotal)}</span>
-              </button>
-              <Button className="min-w-[140px]" disabled={draftCount === 0} onClick={() => setSheetOpen(true)}>
-                Ver pedido
-              </Button>
-            </div>
+            <button
+              onClick={() => setSheetOpen(true)}
+              disabled={draftCount === 0}
+              className="flex h-14 w-full items-center gap-3 rounded-full bg-primary px-5 text-primary-foreground transition active:scale-[0.99] disabled:bg-muted disabled:text-muted-foreground"
+            >
+              <ShoppingBag className="h-5 w-5" />
+              <span className="flex-1 text-left font-semibold">
+                {draftCount === 0 ? "Elige algo de la carta" : `Ver ronda · ${draftCount} ${draftCount === 1 ? "ítem" : "ítems"}`}
+              </span>
+              {draftCount > 0 && <span className="num font-semibold">{formatMinor(draftTotal)}</span>}
+            </button>
           ) : (
-            <div className="flex items-center justify-center gap-2 py-1 text-sm text-muted-foreground">
-              <Lock className="h-4 w-4" /> Modo solo lectura · ingresa el PIN de la mesa para pedir
+            <div className="flex items-center justify-center gap-2 rounded-full border bg-card py-3 text-sm text-muted-foreground">
+              <Lock className="h-4 w-4" /> Con el PIN de la mesa puedes pedir desde aquí
             </div>
           )}
         </div>
@@ -373,7 +353,7 @@ export default function ClientCatalogView() {
           <ul className="max-h-64 space-y-2 overflow-y-auto">
             {draftLines.map((l) => (
               <li key={l.productId} className="flex items-center gap-3 rounded-xl bg-muted/50 p-2.5">
-                <ProductThumb name={l.product.name} imageUrl={l.product.imageUrl} className="h-9 w-9 text-xs" />
+                <ProductThumb name={l.product.name} imageUrl={l.product.imageUrl} className="h-10 w-10" />
                 <span className="flex-1 truncate text-sm font-medium">{l.product.name}</span>
                 <div className="flex items-center gap-1 rounded-full border bg-background">
                   <Button
@@ -385,7 +365,7 @@ export default function ClientCatalogView() {
                   >
                     <Minus className="h-3.5 w-3.5" />
                   </Button>
-                  <span className="w-5 text-center font-mono text-sm">{l.qty}</span>
+                  <span className="w-5 text-center num text-sm">{l.qty}</span>
                   <Button
                     size="icon"
                     variant="ghost"
@@ -396,20 +376,20 @@ export default function ClientCatalogView() {
                     <Plus className="h-3.5 w-3.5" />
                   </Button>
                 </div>
-                <span className="w-16 text-right font-mono text-sm">{formatMinor(l.product.priceMinor * l.qty)}</span>
+                <span className="w-16 text-right num text-sm">{formatMinor(l.product.priceMinor * l.qty)}</span>
               </li>
             ))}
           </ul>
           <div className="flex items-center justify-between border-t pt-3 font-semibold">
             <span>Total</span>
-            <span className="font-mono text-lg text-emerald-700">{formatMinor(draftTotal)}</span>
+            <span className="num text-lg">{formatMinor(draftTotal)}</span>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setSheetOpen(false)}>
               Seguir pidiendo
             </Button>
-            <Button onClick={doConfirm} disabled={draftCount === 0}>
-              Confirmar ronda
+            <Button variant="brand" onClick={doConfirm} disabled={draftCount === 0}>
+              Enviar ronda a la barra
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -437,8 +417,8 @@ function Chip({ active, onClick, children }: { active?: boolean; onClick: () => 
     <button
       onClick={onClick}
       className={cn(
-        "shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
-        active ? "border-primary bg-primary text-primary-foreground" : "bg-card text-foreground hover:bg-accent",
+        "shrink-0 border-b-2 pb-2.5 pt-1 text-sm font-semibold transition-colors",
+        active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
       )}
     >
       {children}

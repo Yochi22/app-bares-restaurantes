@@ -88,11 +88,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           open ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        <div className="flex h-full flex-col rounded-3xl border bg-card p-4 shadow-sm">
+        <div className="flex h-full flex-col rounded-xl border bg-card p-4">
           <div className="flex items-center justify-between">
             <Link to="/admin" onClick={close} className="flex items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm">
-                <Store className="h-5 w-5" />
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                <span className="live-dot" />
               </div>
               <div className="leading-tight">
                 <p className="text-[15px] font-bold tracking-tight">BarraLAN</p>
@@ -116,7 +116,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <span>{m.label}</span>
                   </NavLink>
                 ))}
-                {session?.role === "manager" && (
+                {(session?.role === "manager" || session?.role === "admin") && (
                   <NavLink to="/admin/qrs" onClick={close} className={({ isActive }) => navClass(isActive)}>
                     <QrCode className="h-[18px] w-[18px]" />
                     <span>QR de mesas</span>

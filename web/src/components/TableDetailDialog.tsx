@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CheckCheck, CookingPot, Copy, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Utensils } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +15,7 @@ import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/mone
 import { formatRateDate } from "@/lib/rate";
 import { publicBaseUrl } from "@/lib/sync";
 import { useStore } from "@/lib/store";
-import { swal, toastDone, toastSuccess } from "@/lib/swal";
+import { toastDone, toastSuccess } from "@/lib/swal";
 import type { OrderItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -86,23 +86,17 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
     }
   };
 
-  const doVoid = async (id: string, item: OrderItem) => {
-    const result = await swal.fire({
-      title: `Anular ${item.name}`,
-      text: "Deja de contar en la cuenta. Queda registrado en la auditoría.",
-      input: "text",
-      inputLabel: "Motivo",
-      inputPlaceholder: "Se derramó / el cliente se fue",
-      showCancelButton: true,
-      confirmButtonText: "Anular",
-      cancelButtonText: "Cancelar",
-      reverseButtons: true,
-      inputValidator: (value) => (value && value.trim() ? undefined : "Escribe el motivo"),
-    });
-    if (!result.isConfirmed) return;
-    voidItem(id, item.id, String(result.value ?? "").trim());
+  // Anular se resuelve DENTRO del diálogo: un SweetAlert encima de un diálogo
+  // Radix no recibe toques ni teclado (el diálogo los atrapa).
+  const [voiding, setVoiding] = useState<{ id: string; reason: string } | null>(null);
+  const doVoid = (id: string, item: OrderItem, reason: string) => {
+    if (reason.trim().length < 3) return;
+    voidItem(id, item.id, reason.trim());
+    setVoiding(null);
     toastDone(`${item.name} anulado`);
   };
+  // Igual que el servidor: lo pendiente lo anula el mesero; lo servido, caja o gerencia.
+  const canVoid = (item: OrderItem) => canCharge || item.status === "pending";
 
   return (
     <Dialog open={!!mesa} onOpenChange={onOpenChange}>
@@ -288,12 +282,12 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                               )}
                             </Button>
                           )}
-                          {isOpen && canManage && item.status !== "voided" && (
+                          {isOpen && canVoid(item) && item.status !== "voided" && (
                             <button
                               type="button"
                               aria-label={`Anular ${item.name}`}
                               title="Anular (queda en auditoría)"
-                              onClick={() => doVoid(mesa!.id, item)}
+                              onClick={() => setVoiding(voiding?.id === item.id ? null : { id: item.id, reason: "" })}
                               className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                             >
                               <ShieldX className="h-3.5 w-3.5" />
@@ -301,6 +295,27 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                           )}
                         </div>
                       </div>
+                      {voiding?.id === item.id && (
+                        <form
+                          className="mt-2 flex gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            doVoid(mesa!.id, item, voiding.reason);
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            value={voiding.reason}
+                            onChange={(e) => setVoiding({ id: item.id, reason: e.target.value.slice(0, 60) })}
+                            placeholder="Motivo: se derramó, el cliente se fue…"
+                            aria-label={`Motivo para anular ${item.name}`}
+                            className="h-9 flex-1 rounded-md border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          />
+                          <Button type="submit" size="sm" variant="destructive" className="h-9" disabled={voiding.reason.trim().length < 3}>
+                            Anular
+                          </Button>
+                        </form>
+                      )}
                     </li>
                   ))}
                 </ul>
