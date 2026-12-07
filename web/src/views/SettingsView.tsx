@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CheckCircle2, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
+import { CheckCircle2, DatabaseBackup, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +26,73 @@ function PrinterBadge({ status }: { status: PrinterStatus | null | undefined }) 
     <span className={cn("text-[11px] font-medium", status.ok ? "text-emerald-600" : "text-rose-600")}>
       {status.ok ? "imprimió" : status.error} · {new Date(status.at).toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" })}
     </span>
+  );
+}
+
+interface BackupInfo {
+  last: { ok: boolean; at: number; file?: string; error?: string | null } | null;
+  list: { name: string; bytes: number }[];
+  every: number;
+  mirror: boolean;
+  encrypted: boolean;
+}
+
+function BackupCard() {
+  const [info, setInfo] = useState<BackupInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    const out = await staffFetch<BackupInfo>("/api/backup");
+    if (out.ok) setInfo(out);
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+  const now = async () => {
+    setBusy(true);
+    const out = await staffFetch<BackupInfo>("/api/backup", {});
+    setBusy(false);
+    if (out.ok) {
+      setInfo(out);
+      toastSuccess("Respaldo hecho");
+    } else toastAlert(out.last?.error ?? out.error ?? "No se pudo respaldar");
+  };
+  if (!info) return null;
+  const fmt = (ts: number) => new Date(ts).toLocaleString("es-VE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <CardTitle className="flex items-center gap-2"><DatabaseBackup className="h-4 w-4" /> Respaldos</CardTitle>
+        <Button variant="outline" size="sm" disabled={busy} onClick={now}>
+          {busy ? "Respaldando…" : "Respaldar ahora"}
+        </Button>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <div className="flex flex-wrap gap-2 text-[11px]">
+          <span className="rounded-full bg-slate-100 px-2 py-0.5">{info.every ? `cada ${info.every} min` : "automático apagado"}</span>
+          <span className={cn("rounded-full px-2 py-0.5", info.mirror ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}>
+            {info.mirror ? "copia en segunda unidad" : "sin segunda unidad"}
+          </span>
+          <span className={cn("rounded-full px-2 py-0.5", info.encrypted ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}>
+            {info.encrypted ? "cifrados" : "sin cifrar"}
+          </span>
+        </div>
+        {info.last && (
+          <p className={cn("text-xs", info.last.ok ? "text-muted-foreground" : "text-rose-600")}>
+            Último: {fmt(info.last.at)} · {info.last.ok ? info.last.file : info.last.error}
+          </p>
+        )}
+        {info.list.length > 0 && (
+          <div className="max-h-40 divide-y overflow-y-auto rounded-xl border font-mono text-[11px]">
+            {info.list.map((b) => (
+              <div key={b.name} className="flex justify-between px-3 py-1.5">
+                <span>{b.name}</span>
+                <span className="text-muted-foreground">{Math.max(1, Math.round(b.bytes / 1024))} KB</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -321,6 +388,8 @@ export default function SettingsView() {
             )}
           </CardContent>
         </Card>
+
+        <BackupCard />
 
         <div className="sticky bottom-4 flex justify-end">
           <Button variant="brand" size="lg" disabled={saving} onClick={save}>

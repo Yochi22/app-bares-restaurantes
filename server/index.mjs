@@ -20,12 +20,13 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
 import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
 import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
 import { issueFiscal, validateProfile } from "./fiscal.mjs";
+import { listBackups, prune, snapshot } from "./backup.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -409,7 +410,7 @@ function fiscalInfo() {
     enabled: Boolean(f.enabled),
     driver: f.driver,
     profile: state.fiscalProfile ? state.fiscalProfile.provider || "cargado" : null,
-    hasToken: Boolean(db.prepare("SELECT 1 FROM secrets WHERE name = 'fiscal_token'").get()),
+    hasToken: getSecret("fiscal_token") !== null,
     spool: Boolean(FISCAL_SPOOL),
     last: fiscalLast,
   };
@@ -1719,6 +1720,20 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: brokenAt === null, brokenAt });
   }
 
+  if (path === "/api/backup" && (req.method === "GET" || req.method === "POST")) {
+    if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
+    const last = req.method === "POST" ? runBackup(true) : backupLast;
+    const list = listBackups(BACKUP_DIR).slice(0, 20).map(({ name, bytes }) => ({ name, bytes }));
+    return sendJson(res, last && !last.ok && req.method === "POST" ? 500 : 200, {
+      ok: req.method === "GET" || Boolean(last?.ok),
+      last,
+      list,
+      every: BACKUP_MINUTES,
+      mirror: Boolean(BACKUP_MIRROR),
+      encrypted: Boolean(process.env.BARRALAN_BACKUP_KEY),
+    });
+  }
+
   if (path === "/api/shift/x" && req.method === "GET") {
     if (!staff || rank(staff.role) < rank("cashier")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.cashier });
     const report = shiftReport(state, state.lastZAt, now());
@@ -1970,6 +1985,31 @@ function runMaintenance() {
 runMaintenance();
 setInterval(runMaintenance, 3600_000).unref();
 
+const BACKUP_DIR = resolve(ROOT, opt("backup-dir", process.env.BARRALAN_BACKUP_DIR ?? join(dirname(DB_PATH), "backups")));
+const BACKUP_MIRROR = opt("backup-mirror", process.env.BARRALAN_BACKUP_MIRROR ?? "");
+const BACKUP_MINUTES = Number(opt("backup-every", process.env.BARRALAN_BACKUP_EVERY ?? (DEMO ? 0 : 15)));
+let backupLast = null;
+let backupVersion = -1;
+
+function runBackup(force = false) {
+  if (!force && state.version === backupVersion) return backupLast;
+  try {
+    const out = snapshot(db, BACKUP_DIR, { mirror: BACKUP_MIRROR });
+    backupVersion = state.version;
+    backupLast = { ok: !out.mirrorError, at: now(), file: basename(out.file), bytes: out.bytes, error: out.mirrorError ?? null };
+    prune(BACKUP_DIR);
+    if (BACKUP_MIRROR) prune(BACKUP_MIRROR);
+  } catch (err) {
+    backupLast = { ok: false, at: now(), error: err.message };
+    console.error(`respaldo falló: ${err.message}`);
+  }
+  return backupLast;
+}
+if (BACKUP_MINUTES > 0) {
+  setTimeout(() => runBackup(), 30_000).unref();
+  setInterval(() => runBackup(), BACKUP_MINUTES * 60_000).unref();
+}
+
 const brokenAt = verifyAuditChain();
 if (brokenAt !== null) {
   console.error(`⚠ ALERTA: la bitácora fue alterada a mano (entrada #${brokenAt}). Revisa audit_log.`);
@@ -2039,6 +2079,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   console.log("\nCerrando servidor…");
+  if (BACKUP_MINUTES > 0) runBackup();
   try {
     db.close();
   } catch {
