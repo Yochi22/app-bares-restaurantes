@@ -1,0 +1,362 @@
+import { useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import { CheckCheck, CookingPot, Copy, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Utensils } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ITEM_STATUS_LABEL, PAY_METHOD_LABEL, timeAgo } from "@/lib/labels";
+import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
+import { formatRateDate } from "@/lib/rate";
+import { publicBaseUrl } from "@/lib/sync";
+import { useStore } from "@/lib/store";
+import { swal, toastDone, toastSuccess } from "@/lib/swal";
+import type { OrderItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+interface Props {
+  /** Mesa abierta en el detalle; null = diálogo cerrado. */
+  tableId: string | null;
+  onOpenChange: (open: boolean) => void;
+  /** Activar una mesa cerrada (el flujo vive en la pantalla de Salón). */
+  onActivate: (tableId: string) => void;
+}
+
+/**
+ * La cuenta de una mesa, en una sola pantalla: qué se pidió, qué falta servir,
+ * qué ya salió y cuánto va. Se abre tocando la tarjeta de la mesa en Salón.
+ */
+export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) {
+  const navigate = useNavigate();
+  const mesas = useStore((s) => s.mesas);
+  const orders = useStore((s) => s.orders);
+  const rate = useStore((s) => s.rate);
+  const rateMicro = rate && rate.bsPerUsdMicro > 0 ? rate.bsPerUsdMicro : null;
+  const session = useStore((s) => s.session);
+  const setItemServed = useStore((s) => s.setItemServed);
+  const serveAll = useStore((s) => s.serveAll);
+  const voidItem = useStore((s) => s.voidItem);
+  const rotateJoinCode = useStore((s) => s.rotateJoinCode);
+  const assignTable = useStore((s) => s.assignTable);
+  const addItem = useStore((s) => s.addItem);
+  const products = useStore((s) => s.products);
+  /** Atajo de demo: añade una Polar sin pasar por el celular (si el catálogo la tiene). */
+  const demoProduct = products.find((p) => p.id === "p-polar") ?? products.find((p) => p.active !== false && p.available);
+
+  const mesa = tableId ? mesas.find((m) => m.id === tableId) : undefined;
+  const order = mesa ? orders[mesa.id] : undefined;
+  const items = order?.items ?? [];
+  const isOpen = mesa?.status === "open";
+  const canManage = session?.role === "manager" || session?.role === "admin";
+  const canCharge = canManage || session?.role === "cashier";
+
+  const active = items.filter((i) => i.status !== "voided");
+  const pending = active.filter((i) => i.status === "pending");
+  const served = active.filter((i) => i.status === "served");
+
+  const totalMinor = active.reduce((acc, i) => acc + i.unitPriceMinor * i.qty, 0);
+  const pendingMinor = pending.reduce((acc, i) => acc + i.unitPriceMinor * i.qty, 0);
+  const servedMinor = totalMinor - pendingMinor;
+
+  // Agrupado por ronda: así el mesero ve qué bandeja corresponde a qué pedido.
+  const rounds = useMemo(() => {
+    const map = new Map<number, OrderItem[]>();
+    for (const item of items) {
+      const round = item.round || 1;
+      const list = map.get(round) ?? [];
+      list.push(item);
+      map.set(round, list);
+    }
+    return [...map.entries()].sort((a, b) => a[0] - b[0]);
+  }, [items]);
+
+  const copyLink = async () => {
+    if (!mesa) return;
+    const link = `${publicBaseUrl()}/m/${mesa.id}?k=${mesa.clientToken ?? ""}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      toastSuccess("Enlace del menú copiado");
+    } catch {
+      window.prompt("Copia el enlace del menú para esta mesa:", link);
+    }
+  };
+
+  const doVoid = async (id: string, item: OrderItem) => {
+    const result = await swal.fire({
+      title: `Anular ${item.name}`,
+      text: "Deja de contar en la cuenta. Queda registrado en la auditoría.",
+      input: "text",
+      inputLabel: "Motivo",
+      inputPlaceholder: "Se derramó / el cliente se fue",
+      showCancelButton: true,
+      confirmButtonText: "Anular",
+      cancelButtonText: "Cancelar",
+      reverseButtons: true,
+      inputValidator: (value) => (value && value.trim() ? undefined : "Escribe el motivo"),
+    });
+    if (!result.isConfirmed) return;
+    voidItem(id, item.id, String(result.value ?? "").trim());
+    toastDone(`${item.name} anulado`);
+  };
+
+  return (
+    <Dialog open={!!mesa} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {mesa?.label ?? "Mesa"}
+            <Badge variant={isOpen ? "success" : "secondary"}>{isOpen ? "Abierta" : "Cerrada"}</Badge>
+            {isOpen && pending.length > 0 && <Badge variant="warning">{pending.length} por servir</Badge>}
+          </DialogTitle>
+          <DialogDescription>
+            {mesa?.zone} · {mesa?.capacity} pax
+            {order ? ` · abierta ${timeAgo(order.openedAt)}` : ""}
+            {isOpen && mesa?.joinCode ? ` · PIN ${mesa.joinCode}` : ""}
+            {isOpen ? ` · ${mesa?.waiter ? `mesero: ${mesa.waiter}` : "sin mesero asignado"}` : ""}
+          </DialogDescription>
+        </DialogHeader>
+
+        {/* Resumen: lo pedido, lo entregado y lo que va de cuenta. */}
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl border p-2">
+            <p className="text-lg font-semibold">{active.reduce((a, i) => a + i.qty, 0)}</p>
+            <p className="text-[11px] text-muted-foreground">Pedidos</p>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2">
+            <p className="text-lg font-semibold text-emerald-700">{served.reduce((a, i) => a + i.qty, 0)}</p>
+            <p className="text-[11px] text-emerald-700/80">Servidos</p>
+          </div>
+          <div
+            className={cn(
+              "rounded-xl border p-2",
+              pending.length > 0 ? "border-amber-200 bg-amber-50/60" : "opacity-70",
+            )}
+          >
+            <p className={cn("text-lg font-semibold", pending.length > 0 && "text-amber-700")}>
+              {pending.reduce((a, i) => a + i.qty, 0)}
+            </p>
+            <p className={cn("text-[11px] text-muted-foreground", pending.length > 0 && "text-amber-700/80")}>
+              Por servir
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/50 p-3">
+          <div>
+            <p className="text-xs text-muted-foreground">
+              {order?.status === "closed" ? "Cuenta cobrada" : "Total de la cuenta"}
+            </p>
+            <p className="font-mono text-xl font-semibold text-emerald-700">{formatMinor(totalMinor)}</p>
+            {rateMicro && totalMinor > 0 && (
+              <p className="font-mono text-xs text-muted-foreground">
+                {formatBs(usdMinorToBsMinor(totalMinor, rateMicro))} · tasa {formatRate(rateMicro)}
+                {rate!.date ? ` (${formatRateDate(rate!.date)})` : ""}
+              </p>
+            )}
+          </div>
+          <div className="text-right text-xs text-muted-foreground">
+            <p>Servido: <span className="font-mono">{formatMinor(servedMinor)}</span></p>
+            <p>Por servir: <span className="font-mono">{formatMinor(pendingMinor)}</span></p>
+          </div>
+        </div>
+
+        {isOpen && (
+          <div className="flex flex-wrap gap-2">
+            {pending.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  serveAll(mesa!.id);
+                  toastDone(`${mesa!.label}: todo servido`);
+                }}
+              >
+                <CheckCheck className="h-4 w-4" /> Servir todo
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={copyLink}>
+              <Copy className="h-4 w-4" /> Copiar enlace
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              title="Genera un PIN nuevo sin sacar a quien ya entró"
+              onClick={() => rotateJoinCode(mesa!.id)}
+            >
+              <RefreshCw className="h-4 w-4" /> Nuevo PIN
+            </Button>
+            {canCharge && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  onOpenChange(false);
+                  navigate("/caja");
+                }}
+              >
+                <ReceiptText className="h-4 w-4" /> Cobrar en Caja
+              </Button>
+            )}
+            {session && (
+              <Button
+                size="sm"
+                variant="outline"
+                title="La mesa queda a tu nombre: el mesero la ve en “Mis mesas” y la auditoría guarda quién la tomó"
+                onClick={() => {
+                  const mine = mesa?.waiter === session.name;
+                  assignTable(mesa!.id, mine ? "" : session.name);
+                  toastDone(mine ? "Mesa liberada" : `Ahora atiendes ${mesa!.label}`);
+                }}
+              >
+                <UserPlus className="h-4 w-4" /> {mesa?.waiter === session.name ? "Liberar mesa" : "Asignarme"}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {items.length === 0 ? (
+          <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+            <CookingPot className="mx-auto mb-2 h-5 w-5" />
+            <p>Todavía no hay nada pedido en esta mesa.</p>
+            <p className="mt-1 text-xs">
+              {isOpen
+                ? "Cuando el cliente confirme su ronda, aparece aquí."
+                : "Activa la mesa para que el cliente pueda pedir."}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {rounds.map(([round, list]) => (
+              <div key={round}>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Ronda {round}
+                </p>
+                <ul className="space-y-1.5">
+                  {list.map((item) => (
+                    <li
+                      key={item.id}
+                      className={cn("space-y-1.5 rounded-xl border p-2.5", item.status === "voided" && "opacity-60")}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className={cn("truncate text-sm font-medium", item.status === "voided" && "line-through")}>
+                            {item.qty}× {item.name}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {formatMinor(item.unitPriceMinor)} c/u
+                            {item.status === "served" && item.servedAt ? ` · servido ${timeAgo(item.servedAt)}` : ""}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-mono text-sm">
+                          {formatMinor(item.unitPriceMinor * item.qty)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge
+                          variant={
+                            item.status === "served"
+                              ? "success"
+                              : item.status === "voided"
+                                ? "destructive"
+                                : "warning"
+                          }
+                        >
+                          {ITEM_STATUS_LABEL[item.status]}
+                        </Badge>
+                        <div className="flex items-center gap-1">
+                          {isOpen && item.status !== "voided" && (
+                            <Button
+                              size="sm"
+                              variant={item.status === "pending" ? "outline" : "ghost"}
+                              className="h-7"
+                              onClick={() => {
+                                const marking = item.status === "pending";
+                                setItemServed(mesa!.id, item.id, marking);
+                                toastDone(marking ? `${item.name} servido` : `${item.name} vuelve a preparación`);
+                              }}
+                            >
+                              {item.status === "pending" ? (
+                                <>
+                                  <Utensils className="h-3.5 w-3.5" /> Servido
+                                </>
+                              ) : (
+                                "↺ Devolver"
+                              )}
+                            </Button>
+                          )}
+                          {isOpen && canManage && item.status !== "voided" && (
+                            <button
+                              type="button"
+                              aria-label={`Anular ${item.name}`}
+                              title="Anular (queda en auditoría)"
+                              onClick={() => doVoid(mesa!.id, item)}
+                              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <ShieldX className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {order?.status === "closed" && (order.payments?.length ?? 0) > 0 && (
+          <div className="rounded-xl border p-3">
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Pagos{order.closedAt ? ` · ${timeAgo(order.closedAt)}` : ""}
+            </p>
+            {order.payments!.map((p) => (
+              <div key={p.id} className="flex justify-between text-sm">
+                <span>
+                  {PAY_METHOD_LABEL[p.method] ?? p.method}
+                  {p.reference && p.reference !== "—" ? ` · ${p.reference}` : ""}
+                </span>
+                <span className="text-right font-mono">
+                  {p.currency === "VES" && p.originalMinor ? formatBs(p.originalMinor) : formatMinor(p.amountMinor)}
+                  {p.currency === "VES" && p.fxRateMicro ? (
+                    <span className="block text-[10px] text-muted-foreground">
+                      = {formatMinor(p.amountMinor)} @ {formatRate(p.fxRateMicro)}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2">
+          {isOpen && canManage && demoProduct && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                addItem(mesa!.id, demoProduct.id);
+                toastSuccess(`${demoProduct.name} añadida (demo)`);
+              }}
+            >
+              <Plus className="h-4 w-4" /> {demoProduct.name} (demo)
+            </Button>
+          )}
+          {mesa && !isOpen && (
+            <Button size="sm" onClick={() => onActivate(mesa.id)}>
+              Activar mesa
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => onOpenChange(false)}>
+            Cerrar
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+

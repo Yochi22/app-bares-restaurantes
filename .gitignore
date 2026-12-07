@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+src-tauri/target/
+src-tauri/gen/
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+*.local
+.env
+.DS_Store
+*.log

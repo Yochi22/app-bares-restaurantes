@@ -1,0 +1,27 @@
+{
+  "name": "barralan-pos",
+  "private": true,
+  "version": "0.1.0",
+  "description": "BarraLAN POS — POS local-first para bares (Tauri + Rust + SQLite WAL)",
+  "scripts": {
+    "web:dev": "npm --workspace web run dev",
+    "web:build": "npm --workspace web run build",
+    "web:preview": "npm --workspace web run preview",
+    "serve": "npm run web:build && node server/index.mjs",
+    "serve:demo": "npm run web:build && node server/index.mjs --demo --reset",
+    "serve:only": "node server/index.mjs",
+    "serve:prod": "npm run web:build && node server/index.mjs --prod --db data/barralan.sqlite",
+    "seed:gen": "node server/gen-seed.mjs",
+    "test:server": "node server/smoke.mjs",
+    "test:security": "node server/security-test.mjs",
+    "test": "node server/smoke.mjs && node server/security-test.mjs",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "check": "npm --workspace web run lint && cargo check --manifest-path src-tauri/Cargo.toml"
+  },
+  "workspaces": ["web"],
+  "engines": { "node": ">=24" },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

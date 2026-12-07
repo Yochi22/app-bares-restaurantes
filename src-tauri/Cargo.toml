@@ -1,0 +1,39 @@
+[package]
+name = "barralan-pos"
+version = "0.1.0"
+description = "BarraLAN POS — servidor central local para bares"
+edition = "2021"
+
+[lib]
+name = "barralan_pos_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+tower = "0.4"
+tower-http = { version = "0.5", features = ["fs", "trace", "cors", "request-id"] }
+tokio-tungstenite = "0.23"
+rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+tokio-rusqlite = "0.5"
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+hmac = "0.12"
+sha2 = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+rand = "0.8"
+aes-gcm = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1"
+
+[features]
+default = []
+seniat = []

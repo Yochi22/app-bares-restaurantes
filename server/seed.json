@@ -1,0 +1,410 @@
+{
+  "generatedAt": 1796677963804,
+  "categories": [
+    {
+      "id": "cat-cervezas",
+      "name": "Cervezas"
+    },
+    {
+      "id": "cat-cocteles",
+      "name": "Cócteles"
+    },
+    {
+      "id": "cat-cocina",
+      "name": "Cocina"
+    },
+    {
+      "id": "cat-sinalcohol",
+      "name": "Sin alcohol"
+    }
+  ],
+  "products": [
+    {
+      "id": "p-polar",
+      "categoryId": "cat-cervezas",
+      "name": "Polar",
+      "description": "Lata 295 ml",
+      "priceMinor": 250,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-regional",
+      "categoryId": "cat-cervezas",
+      "name": "Regional",
+      "description": "Lata 295 ml",
+      "priceMinor": 300,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-corona",
+      "categoryId": "cat-cervezas",
+      "name": "Corona",
+      "description": "Botella 330 ml",
+      "priceMinor": 450,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 300,
+      "available": true
+    },
+    {
+      "id": "p-mojito",
+      "categoryId": "cat-cocteles",
+      "name": "Mojito",
+      "description": "Ron, hierbabuena, limón",
+      "priceMinor": 700,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-caipirinha",
+      "categoryId": "cat-cocteles",
+      "name": "Caipirinha",
+      "description": "Cachaça, lima, azúcar",
+      "priceMinor": 800,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-margarita",
+      "categoryId": "cat-cocteles",
+      "name": "Margarita",
+      "description": "Tequila, triple sec, lima",
+      "priceMinor": 750,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-tequenos",
+      "categoryId": "cat-cocina",
+      "name": "Tequeños",
+      "description": "6 unidades con salsa",
+      "priceMinor": 600,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-hamburguesa",
+      "categoryId": "cat-cocina",
+      "name": "Hamburguesa",
+      "description": "Con papas fritas",
+      "priceMinor": 900,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-arepa",
+      "categoryId": "cat-cocina",
+      "name": "Arepa reina pepiada",
+      "description": "Pollo, aguacate, mayonesa",
+      "priceMinor": 500,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-agua",
+      "categoryId": "cat-sinalcohol",
+      "name": "Agua mineral",
+      "description": "Botella 500 ml",
+      "priceMinor": 150,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-refresco",
+      "categoryId": "cat-sinalcohol",
+      "name": "Refresco",
+      "description": "Lata 355 ml",
+      "priceMinor": 200,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    },
+    {
+      "id": "p-cafe",
+      "categoryId": "cat-sinalcohol",
+      "name": "Café",
+      "description": "Espresso doble",
+      "priceMinor": 250,
+      "currency": "USD",
+      "exento": false,
+      "ivaBps": 1600,
+      "igtfBps": 0,
+      "available": true
+    }
+  ],
+  "mesas": [
+    {
+      "id": "m-01",
+      "stationId": "01",
+      "label": "Mesa 01",
+      "zone": "Salón",
+      "capacity": 4,
+      "status": "closed"
+    },
+    {
+      "id": "m-02",
+      "stationId": "02",
+      "label": "Mesa 02",
+      "zone": "Salón",
+      "capacity": 4,
+      "status": "closed"
+    },
+    {
+      "id": "m-03",
+      "stationId": "03",
+      "label": "Mesa 03",
+      "zone": "Terraza",
+      "capacity": 6,
+      "status": "closed"
+    },
+    {
+      "id": "m-04",
+      "stationId": "04",
+      "label": "Mesa 04",
+      "zone": "Terraza",
+      "capacity": 6,
+      "status": "closed"
+    },
+    {
+      "id": "m-barra",
+      "stationId": "barra",
+      "label": "Barra",
+      "zone": "Barra",
+      "capacity": 3,
+      "status": "closed"
+    }
+  ],
+  "sales": [
+    {
+      "id": "sale-1",
+      "tableId": "m-02",
+      "mode": "grupal",
+      "status": "closed",
+      "openedAt": 1796667451804,
+      "closedAt": 1796671051804,
+      "items": [
+        {
+          "id": "sale-1-i0",
+          "productId": "p-mojito",
+          "name": "Mojito",
+          "qty": 2,
+          "unitPriceMinor": 700,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        },
+        {
+          "id": "sale-1-i1",
+          "productId": "p-tequenos",
+          "name": "Tequeños",
+          "qty": 1,
+          "unitPriceMinor": 600,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        }
+      ],
+      "payments": [
+        {
+          "id": "sale-1-p0",
+          "method": "zelle",
+          "amountMinor": 1200,
+          "currency": "USD",
+          "reference": "Z-88231"
+        },
+        {
+          "id": "sale-1-p1",
+          "method": "efectivo_divisas",
+          "amountMinor": 800,
+          "currency": "USD",
+          "reference": "—"
+        }
+      ],
+      "openedDaysAgo": 0.12166666666666667,
+      "closedDaysAgo": 0.08
+    },
+    {
+      "id": "sale-2",
+      "tableId": "m-03",
+      "mode": "grupal",
+      "status": "closed",
+      "openedAt": 1796587963804,
+      "closedAt": 1796591563804,
+      "items": [
+        {
+          "id": "sale-2-i0",
+          "productId": "p-polar",
+          "name": "Polar",
+          "qty": 6,
+          "unitPriceMinor": 250,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        }
+      ],
+      "payments": [
+        {
+          "id": "sale-2-p0",
+          "method": "pago_movil",
+          "amountMinor": 1500,
+          "currency": "USD",
+          "reference": "PM-1042"
+        }
+      ],
+      "openedDaysAgo": 1.0416666666666667,
+      "closedDaysAgo": 1
+    },
+    {
+      "id": "sale-3",
+      "tableId": "m-01",
+      "mode": "grupal",
+      "status": "closed",
+      "openedAt": 1796242363804,
+      "closedAt": 1796245963804,
+      "items": [
+        {
+          "id": "sale-3-i0",
+          "productId": "p-hamburguesa",
+          "name": "Hamburguesa",
+          "qty": 2,
+          "unitPriceMinor": 900,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        },
+        {
+          "id": "sale-3-i1",
+          "productId": "p-refresco",
+          "name": "Refresco",
+          "qty": 2,
+          "unitPriceMinor": 200,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        }
+      ],
+      "payments": [
+        {
+          "id": "sale-3-p0",
+          "method": "efectivo_bs",
+          "amountMinor": 1100,
+          "currency": "USD",
+          "reference": "—"
+        },
+        {
+          "id": "sale-3-p1",
+          "method": "zelle",
+          "amountMinor": 1100,
+          "currency": "USD",
+          "reference": "Z-09182"
+        }
+      ],
+      "openedDaysAgo": 5.041666666666667,
+      "closedDaysAgo": 5
+    },
+    {
+      "id": "sale-4",
+      "tableId": "m-04",
+      "mode": "grupal",
+      "status": "closed",
+      "openedAt": 1794946363804,
+      "closedAt": 1794949963804,
+      "items": [
+        {
+          "id": "sale-4-i0",
+          "productId": "p-corona",
+          "name": "Corona",
+          "qty": 4,
+          "unitPriceMinor": 450,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        },
+        {
+          "id": "sale-4-i1",
+          "productId": "p-arepa",
+          "name": "Arepa reina pepiada",
+          "qty": 3,
+          "unitPriceMinor": 500,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        }
+      ],
+      "payments": [
+        {
+          "id": "sale-4-p0",
+          "method": "punto_venta",
+          "amountMinor": 3300,
+          "currency": "USD",
+          "reference": "PV-5510"
+        }
+      ],
+      "openedDaysAgo": 20.041666666666668,
+      "closedDaysAgo": 20
+    },
+    {
+      "id": "sale-5",
+      "tableId": "m-barra",
+      "mode": "grupal",
+      "status": "closed",
+      "openedAt": 1790626363804,
+      "closedAt": 1790629963804,
+      "items": [
+        {
+          "id": "sale-5-i0",
+          "productId": "p-margarita",
+          "name": "Margarita",
+          "qty": 3,
+          "unitPriceMinor": 750,
+          "status": "served",
+          "round": 1,
+          "locked": true
+        }
+      ],
+      "payments": [
+        {
+          "id": "sale-5-p0",
+          "method": "usdt",
+          "amountMinor": 2250,
+          "currency": "USD",
+          "reference": "TRX-998"
+        }
+      ],
+      "openedDaysAgo": 70.04166666666667,
+      "closedDaysAgo": 70
+    }
+  ]
+}

@@ -1,0 +1,339 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { AlertTriangle, Plus, ReceiptText, Trash2 } from "lucide-react";
+import { AlertsStrip } from "@/components/AlertsStrip";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { AppShell } from "@/components/AppShell";
+import { PAY_METHOD_CURRENCY } from "@/lib/labels";
+import { bsMinorToUsdMinor, formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
+import { useAlertNotifications } from "@/lib/notify";
+import { formatRateDate, isRateStale, todayCaracas } from "@/lib/rate";
+import { useStore } from "@/lib/store";
+import { toastSuccess } from "@/lib/swal";
+import type { PayMethod, Payment } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const methodOptions: { id: PayMethod; label: string }[] = [
+  { id: "pago_movil", label: "Pago Móvil (Bs.)" },
+  { id: "punto_venta", label: "Punto de Venta (Bs.)" },
+  { id: "efectivo_bs", label: "Efectivo Bs." },
+  { id: "efectivo_divisas", label: "Efectivo USD" },
+  { id: "zelle", label: "Zelle (USD)" },
+  { id: "usdt", label: "USDT" },
+];
+
+interface PayLine {
+  method: PayMethod;
+  amount: string;
+  reference: string;
+}
+
+export default function CashierPosView() {
+  const orders = useStore((s) => s.orders);
+  const mesas = useStore((s) => s.mesas);
+  const payOrder = useStore((s) => s.payOrder);
+  const rate = useStore((s) => s.rate);
+  const rateMicro = rate && rate.bsPerUsdMicro > 0 ? rate.bsPerUsdMicro : null;
+  const rateStale = isRateStale(rate);
+
+  // La caja también oye y ve los llamados: no dependen del celular del mesero.
+  useAlertNotifications();
+
+  const openOrders = Object.values(orders).filter((o) => o.status === "open");
+  const [selectedTableId, setSelectedTableId] = useState("");
+  const [payLines, setPayLines] = useState<PayLine[]>([{ method: "zelle", amount: "", reference: "" }]);
+
+  const activeOrder = openOrders.find((o) => o.tableId === selectedTableId) ?? openOrders[0];
+  const activeMesa = activeOrder ? mesas.find((m) => m.id === activeOrder.tableId) : undefined;
+
+  const total = useMemo(
+    () =>
+      (activeOrder?.items ?? [])
+        .filter((i) => i.status !== "voided")
+        .reduce((a, i) => a + i.unitPriceMinor * i.qty, 0),
+    [activeOrder],
+  );
+
+  /** Monto tecleado → USD (centavos): la moneda canónica de la cuenta. */
+  const toUsdMinor = (line: PayLine): number => {
+    const minor = Math.round((Number(line.amount.replace(",", ".")) || 0) * 100);
+    if (PAY_METHOD_CURRENCY[line.method] !== "VES") return minor;
+    return rateMicro ? bsMinorToUsdMinor(minor, rateMicro) : 0;
+  };
+
+  const paidMinor = payLines.reduce((a, l) => a + toUsdMinor(l), 0);
+  const remaining = total - paidMinor;
+  const change = paidMinor > total ? paidMinor - total : 0;
+  // Cobrar en bolívares sin tasa del día sería inventarse el precio: se bloquea.
+  const missingRate = payLines.some((l) => PAY_METHOD_CURRENCY[l.method] === "VES" && !rateMicro);
+  const canPay = total > 0 && paidMinor >= total && !missingRate;
+
+  const setLine = (index: number, patch: Partial<PayLine>) =>
+    setPayLines((ls) => ls.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+  const addLine = () => setPayLines((ls) => [...ls, { method: "zelle", amount: "", reference: "" }]);
+  const removeLine = (index: number) => setPayLines((ls) => ls.filter((_, i) => i !== index));
+
+  /** "Cubrir resto": rellena la línea con lo que falta, en SU moneda. */
+  const fillRest = (index: number) => {
+    const others = payLines.reduce((a, l, i) => (i === index ? a : a + toUsdMinor(l)), 0);
+    const restUsd = Math.max(0, total - others);
+    const currency = PAY_METHOD_CURRENCY[payLines[index].method];
+    const value = currency === "VES" && rateMicro ? usdMinorToBsMinor(restUsd, rateMicro) / 100 : restUsd / 100;
+    setLine(index, { amount: value.toFixed(2) });
+  };
+
+  const doPay = () => {
+    if (!activeOrder || !canPay) return;
+    const payments = payLines
+      .filter((l) => toUsdMinor(l) > 0)
+      .map((l): Omit<Payment, "id"> => {
+        const originalMinor = Math.round((Number(l.amount.replace(",", ".")) || 0) * 100);
+        const amountMinor = toUsdMinor(l);
+        if (PAY_METHOD_CURRENCY[l.method] === "VES" && rate) {
+          return {
+            method: l.method,
+            amountMinor,
+            currency: "VES",
+            originalMinor,
+            fxRateMicro: rate.bsPerUsdMicro,
+            fxDate: rate.date,
+            reference: l.reference || "—",
+          };
+        }
+        return { method: l.method, amountMinor, currency: "USD", reference: l.reference || "—" };
+      });
+    payOrder(activeOrder.tableId, payments);
+    setPayLines([{ method: "zelle", amount: "", reference: "" }]);
+    toastSuccess("Cuenta cobrada");
+  };
+
+  if (openOrders.length === 0) {
+    return (
+      <AppShell>
+        <AlertsStrip />
+        <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
+          <p className="text-muted-foreground">No hay cuentas abiertas. Activa una mesa desde la pantalla de Salón.</p>
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <AlertsStrip />
+      <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
+        <section className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {openOrders.map((o) => {
+              const mesa = mesas.find((m) => m.id === o.tableId);
+              const isActive = activeOrder?.id === o.id;
+              return (
+                <button
+                  key={o.id}
+                  onClick={() => setSelectedTableId(o.tableId)}
+                  className={`rounded-xl border px-4 py-2 text-sm font-medium transition-colors ${
+                    isActive ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-accent"
+                  }`}
+                >
+                  {mesa?.label ?? o.tableId}
+                  {mesa?.waiter && (
+                    <span className="ml-1 text-[11px] font-normal opacity-70">· {mesa.waiter}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Cuenta {activeMesa?.label}</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                {activeMesa?.waiter ? `Atiende: ${activeMesa.waiter}` : "Mesa sin mesero asignado"}
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {activeOrder?.items.filter((i) => i.status !== "voided").map((i) => (
+                <div key={i.id} className="flex items-center justify-between text-sm">
+                  <span>{i.qty}× {i.name}</span>
+                  <span className="font-mono">{formatMinor(i.unitPriceMinor * i.qty)}</span>
+                </div>
+              ))}
+              <div className="flex items-center justify-between border-t pt-3 font-semibold">
+                <span>Total</span>
+                <span className="text-right">
+                  <span className="font-mono text-lg text-emerald-700">{formatMinor(total)}</span>
+                  {rateMicro && (
+                    <span className="block font-mono text-xs text-muted-foreground">
+                      {formatBs(usdMinorToBsMinor(total, rateMicro))}
+                    </span>
+                  )}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        </section>
+
+        <section className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Cobro combinado</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!rateMicro ? (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <p>
+                    No hay tasa del día: la caja solo acepta divisas.{" "}
+                    <Link to="/admin" className="font-semibold underline">
+                      Cárgala en Gerencia
+                    </Link>
+                    .
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className={cn(
+                    "rounded-xl border p-3 text-xs",
+                    rateStale
+                      ? "border-amber-200 bg-amber-50 text-amber-900"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-800",
+                  )}
+                >
+                  <p className="font-semibold">Tasa del día: Bs. {formatRate(rate!.bsPerUsdMicro)} por USD</p>
+                  <p className="opacity-80">
+                    {rateStale
+                      ? `Ojo: es la tasa del ${formatRateDate(rate!.date)}, no la de hoy. Confírmala antes de cobrar en bolívares.`
+                      : `Cargada hoy${rate!.updatedBy ? ` por ${rate!.updatedBy}` : ""}. Cada cobro en Bs. guarda esta tasa.`}
+                  </p>
+                </div>
+              )}
+
+              {payLines.map((line, i) => {
+                const currency = PAY_METHOD_CURRENCY[line.method];
+                const lineUsd = toUsdMinor(line);
+                return (
+                  <div key={i} className="space-y-2 rounded-xl border p-3">
+                  <div className="flex items-center gap-2">
+                    <select
+                      className="h-9 flex-1 rounded-lg border border-input bg-background px-2 text-sm"
+                      value={line.method}
+                      onChange={(e) => setLine(i, { method: e.target.value as PayMethod })}
+                    >
+                      {methodOptions.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    </select>
+                    {payLines.length > 1 && (
+                      <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => removeLine(i)}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        className="pr-12 font-mono"
+                        placeholder={currency === "VES" ? "Monto en Bs." : "Monto en USD"}
+                        value={line.amount}
+                        onChange={(e) => setLine(i, { amount: e.target.value })}
+                      />
+                      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted-foreground">
+                        {currency === "VES" ? "Bs." : "USD"}
+                      </span>
+                    </div>
+                    <Input placeholder="Ref." value={line.reference} onChange={(e) => setLine(i, { reference: e.target.value })} className="w-24" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-muted-foreground">
+                      {currency === "VES"
+                        ? lineUsd > 0
+                          ? `≈ ${formatMinor(lineUsd)} con la tasa del día`
+                          : "Se convierte con la tasa del día"
+                        : lineUsd > 0
+                          ? formatMinor(lineUsd)
+                          : "En divisas"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fillRest(i)}
+                      className="rounded-md border px-2 py-1 font-medium text-muted-foreground transition-colors hover:bg-accent"
+                    >
+                      Cubrir resto
+                    </button>
+                  </div>
+                  </div>
+                );
+              })}
+
+              <Button variant="outline" size="sm" className="w-full" onClick={addLine}>
+                <Plus className="h-4 w-4" /> Añadir pago
+              </Button>
+
+              <div className="space-y-1 rounded-xl bg-muted/50 p-3 text-sm">
+                <div className="flex justify-between">
+                  <span>Total</span>
+                  <span className="text-right">
+                    <span className="font-mono font-semibold">{formatMinor(total)}</span>
+                    {rateMicro && (
+                      <span className="block font-mono text-[11px] text-muted-foreground">
+                        {formatBs(usdMinorToBsMinor(total, rateMicro))}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex justify-between"><span>Pagado</span><span className="font-mono">{formatMinor(paidMinor)}</span></div>
+                {remaining > 0 && (
+                  <div className="flex justify-between text-amber-600">
+                    <span>Pendiente</span>
+                    <span className="text-right font-mono">
+                      {formatMinor(remaining)}
+                      {rateMicro && (
+                        <span className="block text-[11px]">{formatBs(usdMinorToBsMinor(remaining, rateMicro))}</span>
+                      )}
+                    </span>
+                  </div>
+                )}
+                {change > 0 && <div className="flex justify-between text-emerald-600"><span>Cambio</span><span className="font-mono">{formatMinor(change)}</span></div>}
+              </div>
+
+              <Button className="w-full" disabled={!canPay} onClick={doPay}>
+                <ReceiptText className="h-4 w-4" /> Cobrar {formatMinor(total)}
+              </Button>
+              {missingRate && (
+                <p className="text-center text-[11px] text-amber-700">
+                  Cobrar en bolívares necesita la tasa del día (Gerencia → Tasa BCV).
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="font-mono text-xs">
+            <CardContent className="space-y-1 p-4">
+              <p className="text-center font-semibold">BARRA FAVORITA</p>
+              <p className="text-center">Nota de Consumo</p>
+              <div className="my-2 border-t border-dashed" />
+              {activeOrder?.items.filter((i) => i.status !== "voided").map((i) => (
+                <p key={i.id}>{i.qty}x {i.name} ... {formatMinor(i.unitPriceMinor * i.qty)}</p>
+              ))}
+              <div className="my-2 border-t border-dashed" />
+              <p className="text-right font-semibold">TOTAL {formatMinor(total)}</p>
+              {rateMicro && (
+                <>
+                  <p className="text-right">TOTAL {formatBs(usdMinorToBsMinor(total, rateMicro))}</p>
+                  <p className="pt-1 text-center text-[10px]">
+                    Tasa Bs. {formatRate(rateMicro)}/USD ·{" "}
+                    {rate!.date === todayCaracas() ? "hoy" : formatRateDate(rate!.date)}
+                  </p>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </section>
+      </div>
+    </AppShell>
+  );
+}
