@@ -45,8 +45,15 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const assignTable = useStore((s) => s.assignTable);
   const addItem = useStore((s) => s.addItem);
   const products = useStore((s) => s.products);
-  /** Atajo de demo: añade una Polar sin pasar por el celular (si el catálogo la tiene). */
-  const demoProduct = products.find((p) => p.id === "p-polar") ?? products.find((p) => p.active !== false && p.available);
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState("");
+  const menu = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return products
+      .filter((p) => p.active !== false && p.available)
+      .filter((p) => !q || p.name.toLowerCase().includes(q))
+      .slice(0, 40);
+  }, [products, query]);
 
   const mesa = tableId ? mesas.find((m) => m.id === tableId) : undefined;
   const order = mesa ? orders[mesa.id] : undefined;
@@ -348,17 +355,37 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
           </div>
         )}
 
+        {isOpen && picking && (
+          <div className="space-y-2 rounded-xl border p-3">
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar producto"
+              className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+            />
+            <div className="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+              {menu.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => {
+                    addItem(mesa!.id, p.id);
+                    toastSuccess(`${p.name} → ${mesa!.label}`);
+                  }}
+                  className="rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-emerald-50 active:scale-[0.98]"
+                >
+                  <span className="block truncate font-medium">{p.name}</span>
+                  <span className="num text-xs text-muted-foreground">{formatMinor(p.priceMinor)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap justify-end gap-2">
-          {isOpen && canManage && demoProduct && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                addItem(mesa!.id, demoProduct.id);
-                toastSuccess(`${demoProduct.name} añadida (demo)`);
-              }}
-            >
-              <Plus className="h-4 w-4" /> {demoProduct.name} (demo)
+          {isOpen && (
+            <Button size="sm" variant={picking ? "secondary" : "outline"} onClick={() => setPicking((v) => !v)}>
+              <Plus className="h-4 w-4" /> {picking ? "Listo" : "Tomar pedido"}
             </Button>
           )}
           {mesa && !isOpen && (

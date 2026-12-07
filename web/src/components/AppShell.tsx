@@ -21,7 +21,7 @@ import { SoundToggle } from "@/components/SoundToggle";
 import { ROLE_LABEL } from "@/lib/labels";
 import { formatRate } from "@/lib/money";
 import { isRateStale } from "@/lib/rate";
-import { getServerInfo, isOnline, isStaffRole, onSyncChange, resetDemo } from "@/lib/sync";
+import { getServerInfo, isOnline, isStaffRole, onSyncChange, pendingCommands, resetDemo } from "@/lib/sync";
 import { cn } from "@/lib/utils";
 
 const modules = [
@@ -51,12 +51,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [online, setOnline] = useState(isOnline());
   const [server, setServer] = useState(getServerInfo());
+  const [pending, setPending] = useState(pendingCommands());
   const [resetting, setResetting] = useState(false);
   useEffect(
     () =>
       onSyncChange(() => {
         setOnline(isOnline());
         setServer(getServerInfo());
+        setPending(pendingCommands());
       }),
     [],
   );
@@ -184,7 +186,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <span className="flex items-center gap-1.5 font-medium">
               {online ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-              {online ? "Sincronizado con el servidor del local" : "Sin conexión con el servidor (modo local)"}
+              {online ? "Sincronizado con el servidor del local" : "Sin conexión con la caja"}
+              {pending > 0 && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                  {pending} por enviar
+                </span>
+              )}
               {rate && isStaffRole(session?.role) && (
                 <span
                   className={cn(

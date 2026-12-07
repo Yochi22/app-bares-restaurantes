@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SoundToggle } from "@/components/SoundToggle";
 import { ROLE_LABEL } from "@/lib/labels";
-import { getServerInfo, isOnline, onSyncChange } from "@/lib/sync";
+import { getServerInfo, isOnline, onSyncChange, pendingCommands } from "@/lib/sync";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -23,11 +23,13 @@ export function TopBar() {
 
   const [online, setOnline] = useState(isOnline());
   const [server, setServer] = useState(getServerInfo());
+  const [pending, setPending] = useState(pendingCommands());
   useEffect(
     () =>
       onSyncChange(() => {
         setOnline(isOnline());
         setServer(getServerInfo());
+        setPending(pendingCommands());
       }),
     [],
   );
@@ -61,6 +63,11 @@ export function TopBar() {
         </nav>
 
         <div className="flex items-center gap-3">
+          {pending > 0 && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+              {pending} por enviar
+            </span>
+          )}
           {server && (
             <span
               className={cn(
