@@ -19,7 +19,7 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
@@ -42,15 +42,19 @@ const DEMO = flag("demo");
 const RESET = flag("reset");
 // Modo endurecido: se usa cuando la app queda expuesta a internet (VPS + dominio).
 const PROD = flag("prod");
-// Detrás de Cloudflare/nginx las IP reales llegan por cabecera.
+// La demo siembra personal con PIN conocidos: nunca en un servidor público por error.
+if (PROD && DEMO && process.env.BARRALAN_ALLOW_DEMO_PROD !== "1") {
+  console.error("--demo y --prod juntos crean usuarios con PIN conocidos. Quita --demo.");
+  process.exit(1);
+}
+// Detrás de Cloudflare/nginx las IP reales llegan por cabecera. Solo se cree esa
+// cabecera si la conexión viene del propio equipo (cloudflared/Caddy en loopback):
+// desde fuera cualquiera podría inventarla y saltarse los límites por IP.
 const TRUST_PROXY = PROD || flag("trust-proxy");
 // Dominio público permitido por CORS (por defecto, solo el mismo origen).
 const PUBLIC_ORIGIN = String(opt("origin", process.env.BARRALAN_ORIGIN ?? "")).replace(/\/+$/, "");
 const DB_PATH = resolve(ROOT, opt("db", process.env.BARRALAN_DB ?? "data/barralan.sqlite"));
 const AUDIT_LIMIT = 1000;
-const STAFF_ROLES = new Set(["admin", "manager", "cashier", "waiter"]);
-// El dueño y el gerente son los únicos que tocan la tasa del día.
-const MANAGER_ROLES = new Set(["manager", "admin"]);
 
 // ─── Base de datos ──────────────────────────────────────────────────────────
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -80,7 +84,40 @@ db.exec(`
     name  TEXT NOT NULL,
     at    INTEGER NOT NULL
   );
+  -- Personal con PIN propio (scrypt). El rol lo decide el servidor, no el login.
+  CREATE TABLE IF NOT EXISTS staff_users (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    role         TEXT NOT NULL,
+    pin_hash     TEXT NOT NULL,
+    active       INTEGER NOT NULL DEFAULT 1,
+    failed       INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL
+  );
+  -- Bitácora append-only encadenada por hash: no se puede editar ni borrar.
+  CREATE TABLE IF NOT EXISTS audit_log (
+    seq        INTEGER PRIMARY KEY,
+    at         INTEGER NOT NULL,
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    entity     TEXT NOT NULL,
+    prev_hash  TEXT NOT NULL,
+    entry_hash TEXT NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'audit_log es inmutable'); END;
+  CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'audit_log es inmutable'); END;
+  -- Fotos de producto fuera del estado: el push en vivo no carga megas de imágenes.
+  CREATE TABLE IF NOT EXISTS images (
+    hash TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL
+  );
 `);
+// Las sesiones antiguas guardaban el token en claro: se invalidan.
+db.exec("DELETE FROM staff_sessions WHERE length(token) <> 64");
 
 // ─── Semilla ────────────────────────────────────────────────────────────────
 const SEED_FILE = join(HERE, "seed.json");
@@ -214,10 +251,87 @@ if (state.rate === undefined) state.rate = null;
 // ─── Utilidades de estado ───────────────────────────────────────────────────
 const findMesa = (s, ref) => s.mesas.find((m) => m.id === ref || m.stationId === ref);
 
+// Entradas de bitácora e imágenes del comando en curso: se escriben en SQLite
+// solo si el comando termina bien (los handlers trabajan sobre una copia).
+let pendingAudit = [];
+let pendingImages = new Map();
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+let lastAudit = db.prepare("SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").get() ?? {
+  seq: 0,
+  entry_hash: "0".repeat(64),
+};
+
 function audit(s, action, actor, entity) {
   const seq = (s.audit[0]?.seq ?? 0) + 1;
-  s.audit.unshift({ seq, action, actor: String(actor || "sistema").slice(0, 40), entity, at: now() });
+  const entry = { seq, action: String(action).slice(0, 120), actor: String(actor || "sistema").slice(0, 40), entity, at: now() };
+  s.audit.unshift(entry);
   if (s.audit.length > AUDIT_LIMIT) s.audit.length = AUDIT_LIMIT;
+  pendingAudit.push(entry);
+}
+
+/** entry_hash = SHA256(prev_hash + at + actor + action + entity). Detecta ediciones a mano. */
+function flushAudit() {
+  const insert = db.prepare(
+    "INSERT INTO audit_log (seq, at, actor, action, entity, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const e of pendingAudit) {
+    const seq = lastAudit.seq + 1;
+    const prev = lastAudit.entry_hash;
+    const hash = sha256(`${prev}|${e.at}|${e.actor}|${e.action}|${e.entity}`);
+    insert.run(seq, e.at, e.actor, e.action, String(e.entity), prev, hash);
+    lastAudit = { seq, entry_hash: hash };
+  }
+  pendingAudit = [];
+}
+
+/** Recorre la cadena completa. Devuelve el primer seq roto o null si está íntegra. */
+function verifyAuditChain() {
+  let prev = "0".repeat(64);
+  for (const row of db.prepare("SELECT * FROM audit_log ORDER BY seq").iterate()) {
+    const hash = sha256(`${prev}|${row.at}|${row.actor}|${row.action}|${row.entity}`);
+    if (row.prev_hash !== prev || row.entry_hash !== hash) return row.seq;
+    prev = row.entry_hash;
+  }
+  return null;
+}
+
+function flushImages() {
+  const insert = db.prepare("INSERT OR IGNORE INTO images (hash, mime, data) VALUES (?, ?, ?)");
+  for (const [hash, img] of pendingImages) insert.run(hash, img.mime, img.data);
+  pendingImages = new Map();
+}
+
+// ─── Mantenimiento del estado ───────────────────────────────────────────────
+// Ventas cerradas de más de 62 días salen del estado en vivo a una tabla de
+// histórico: el JSON que se reescribe y se empuja en cada clic no crece sin fin.
+const ARCHIVE_AFTER = 62 * DAY;
+db.exec(`CREATE TABLE IF NOT EXISTS orders_archive (
+  id TEXT PRIMARY KEY, table_id TEXT, closed_at INTEGER NOT NULL, json TEXT NOT NULL
+)`);
+
+function maintainState(s) {
+  let changed = false;
+  // Fotos antiguas guardadas como data URL dentro del estado → tabla de imágenes.
+  for (const product of s.products) {
+    if (typeof product.imageUrl === "string" && product.imageUrl.startsWith("data:")) {
+      try {
+        product.imageUrl = checkImage(product.imageUrl);
+      } catch {
+        delete product.imageUrl;
+      }
+      changed = true;
+    }
+  }
+  const cutoff = now() - ARCHIVE_AFTER;
+  const archive = db.prepare("INSERT OR IGNORE INTO orders_archive (id, table_id, closed_at, json) VALUES (?, ?, ?, ?)");
+  for (const [key, order] of Object.entries(s.orders)) {
+    if (order.status === "closed" && order.closedAt && order.closedAt < cutoff) {
+      archive.run(order.id, order.tableId ?? null, order.closedAt, JSON.stringify(order));
+      delete s.orders[key];
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function orderTotal(order) {
@@ -266,11 +380,50 @@ function waiterName(value) {
 // Máximo para fotos de producto (data URL): evita inflar SQLite y el push SSE.
 const MAX_IMAGE_CHARS = 500_000;
 
+const IMAGE_URL = /^\/img\/[0-9a-f]{64}$/;
+const DATA_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+
+/**
+ * Solo se aceptan fotos subidas (data URL png/jpeg/webp/gif) o una ya guardada
+ * (/img/<sha256>). Nada de URLs externas ni SVG (puede llevar scripts).
+ * La foto se guarda aparte y el producto solo lleva su ruta.
+ */
 function checkImage(url) {
   if (url === undefined || url === null || url === "") return undefined;
   const value = String(url);
+  if (IMAGE_URL.test(value)) return value;
   if (value.length > MAX_IMAGE_CHARS) throw new Error("imagen demasiado grande (máx ~370 KB)");
-  return value;
+  const match = DATA_URL.exec(value);
+  if (!match) throw new Error("formato de imagen no permitido (usa PNG, JPG o WebP)");
+  const data = Buffer.from(match[2], "base64");
+  const hash = createHash("sha256").update(data).digest("hex");
+  pendingImages.set(hash, { mime: match[1], data });
+  return `/img/${hash}`;
+}
+
+/** Campos del producto que el panel puede tocar. Lo demás se ignora. */
+function cleanProductFields(input, partial) {
+  const out = {};
+  const has = (k) => input[k] !== undefined;
+  if (!partial || has("name")) {
+    const name = String(input.name ?? "").trim();
+    if (name.length < 2) throw new Error("nombre de producto inválido");
+    out.name = name.slice(0, 60);
+  }
+  if (!partial || has("priceMinor")) {
+    const priceMinor = Math.round(Number(input.priceMinor));
+    if (!Number.isFinite(priceMinor) || priceMinor < 0 || priceMinor > 100_000_000) throw new Error("precio inválido");
+    out.priceMinor = priceMinor;
+  }
+  if (has("description")) out.description = String(input.description ?? "").slice(0, 120);
+  if (has("emoji")) out.emoji = String(input.emoji ?? "").slice(0, 8);
+  if (has("exento")) out.exento = Boolean(input.exento);
+  for (const k of ["ivaBps", "igtfBps"]) {
+    if (has(k)) out[k] = Math.max(0, Math.min(10_000, Math.round(Number(input[k]) || 0)));
+  }
+  if (has("available")) out.available = input.available !== false;
+  if (has("imageUrl")) out.imageUrl = checkImage(input.imageUrl);
+  return out;
 }
 
 // ─── Comandos (toda escritura pasa por aquí) ────────────────────────────────
@@ -295,6 +448,10 @@ const handlers = {
       mesa.waiter = waiter;
       mesa.waiterAt = now();
     }
+    // La cuenta cobrada anterior pasa al histórico bajo su propio id: antes se
+    // pisaba y el reporte de ventas / cierre de caja perdía esa venta.
+    const previous = s.orders[mesa.id];
+    if (previous && previous.status === "closed") s.orders[previous.id] = previous;
     s.orders[mesa.id] = { id: uid("ord"), tableId: mesa.id, mode, status: "open", items: [], openedAt: now() };
     s.drafts[mesa.id] = [];
     audit(s, `mesa.activar${waiter ? ` (${waiter})` : ""}`, actor, "table");
@@ -420,17 +577,25 @@ const handlers = {
     audit(s, `item.agregar (${product.name})`, actor, "order_item");
   },
 
-  "item.void": (s, p, actor) => {
+  "item.void": (s, p, actor, staff) => {
     const mesa = findMesa(s, String(p.tableId ?? ""));
     if (!mesa) throw new Error("mesa no encontrada");
     const order = requireOrder(s, mesa);
     const itemId = String(p.itemId ?? "");
-    if (!order.items.some((it) => it.id === itemId)) throw new Error("ítem no encontrado");
+    const item = order.items.find((it) => it.id === itemId);
+    if (!item) throw new Error("ítem no encontrado");
+    if (item.status === "voided") throw new Error("el ítem ya está anulado");
+    const reason = String(p.reason ?? "").trim();
+    if (reason.length < 3) throw new Error("indica el motivo de la anulación");
+    // Lo ya servido solo lo anula caja o gerencia (es donde se escapa el dinero).
+    if (item.status === "served" && rank(staff?.role) < rank("cashier")) {
+      throw new Error("un ítem servido solo lo anula caja o gerencia");
+    }
     s.orders[mesa.id] = {
       ...order,
-      items: order.items.map((it) => (it.id === itemId ? { ...it, status: "voided" } : it)),
+      items: order.items.map((it) => (it.id === itemId ? { ...it, status: "voided", voidReason: reason.slice(0, 60) } : it)),
     };
-    audit(s, `item.anular (${String(p.reason ?? "sin motivo").slice(0, 60)})`, actor, "order_item");
+    audit(s, `item.anular (${item.qty}× ${item.name} · ${reason.slice(0, 60)})`, actor, "order_item");
   },
 
   // El mesero marca "servido" (o lo deshace si se equivocó). El cliente ve el
@@ -564,48 +729,36 @@ const handlers = {
 
   "product.add": (s, p, actor) => {
     const product = p.product ?? {};
-    const name = String(product.name ?? "").trim();
-    if (name.length < 2) throw new Error("nombre de producto inválido");
-    const priceMinor = Math.round(Number(product.priceMinor));
-    if (!Number.isFinite(priceMinor) || priceMinor < 0) throw new Error("precio inválido");
     if (!s.categories.some((c) => c.id === product.categoryId)) throw new Error("categoría no encontrada");
+    const fields = cleanProductFields(product, false);
     s.products.unshift({
-      ...product,
       id: uid("prod"),
-      name: name.slice(0, 60),
-      description: String(product.description ?? "").slice(0, 120),
-      priceMinor,
-      currency: String(product.currency ?? "USD").slice(0, 8),
-      exento: Boolean(product.exento),
-      ivaBps: Math.max(0, Math.round(Number(product.ivaBps) || 0)),
-      igtfBps: Math.max(0, Math.round(Number(product.igtfBps) || 0)),
-      available: product.available !== false,
-      imageUrl: checkImage(product.imageUrl),
+      categoryId: product.categoryId,
+      description: "",
+      currency: "USD",
+      exento: false,
+      ivaBps: 0,
+      igtfBps: 0,
+      available: true,
+      ...fields,
     });
-    audit(s, "producto.crear", actor, "product");
+    audit(s, `producto.crear (${fields.name} · $${(fields.priceMinor / 100).toFixed(2)})`, actor, "product");
   },
 
   "product.update": (s, p, actor) => {
     const id = String(p.id ?? "");
-    const patch = { ...(p.patch ?? {}) };
-    delete patch.id;
-    if (patch.categoryId !== undefined && !s.categories.some((c) => c.id === patch.categoryId)) {
-      delete patch.categoryId;
-    }
-    if (patch.name !== undefined) {
-      const name = String(patch.name).trim();
-      if (name.length < 2) throw new Error("nombre de producto inválido");
-      patch.name = name.slice(0, 60);
-    }
-    if (patch.priceMinor !== undefined) {
-      const priceMinor = Math.round(Number(patch.priceMinor));
-      if (!Number.isFinite(priceMinor) || priceMinor < 0) throw new Error("precio inválido");
-      patch.priceMinor = priceMinor;
-    }
-    if (patch.imageUrl !== undefined) patch.imageUrl = checkImage(patch.imageUrl);
-    if (!s.products.some((x) => x.id === id)) throw new Error("producto no encontrado");
+    const current = s.products.find((x) => x.id === id);
+    if (!current) throw new Error("producto no encontrado");
+    const raw = p.patch ?? {};
+    const patch = cleanProductFields(raw, true);
+    if (raw.categoryId !== undefined && s.categories.some((c) => c.id === raw.categoryId)) patch.categoryId = raw.categoryId;
     s.products = s.products.map((x) => (x.id === id ? { ...x, ...patch } : x));
-    audit(s, "producto.editar", actor, "product");
+    // Un cambio de precio es dinero: queda el antes y el después.
+    const priceNote =
+      patch.priceMinor !== undefined && patch.priceMinor !== current.priceMinor
+        ? ` · $${(current.priceMinor / 100).toFixed(2)} → $${(patch.priceMinor / 100).toFixed(2)}`
+        : "";
+    audit(s, `producto.editar (${current.name}${priceNote})`, actor, "product");
   },
 
   "product.active": (s, p, actor) => {
@@ -636,61 +789,174 @@ const handlers = {
   },
 };
 
-// Comandos que exigen sesión de personal (mesero/caja/manager/admin).
-const STAFF_COMMANDS = new Set([
-  "table.activate",
-  "table.assign",
-  "table.create",
-  "table.remove",
-  "pin.rotate",
-  "rate.set",
-  "item.add",
-  "item.void",
-  "item.serve",
-  "order.pay",
-  "call.ack",
-  "call.resolve",
-  "product.add",
-  "product.update",
-  "product.active",
-  "category.add",
-  "demo.reset",
-]);
+// ─── Permisos por comando (RBAC en el servidor) ─────────────────────────────
+// Jerarquía: mesero < caja < gerencia < administración.
+const ROLE_RANK = { waiter: 1, cashier: 2, manager: 3, admin: 4 };
+const rank = (role) => ROLE_RANK[role] ?? 0;
 
-// Comandos que además exigen rol de gerencia/administración.
-const MANAGER_COMMANDS = new Set(["rate.set"]);
+// Lo único que puede hacer alguien sin sesión de personal (con token de su mesa).
+const CLIENT_COMMANDS = new Set(["draft.add", "draft.qty", "draft.confirm", "call.create"]);
 
-// ─── Sesiones de personal ───────────────────────────────────────────────────
+// Rol mínimo para cada comando de personal. Lo que no esté aquí no existe.
+const COMMAND_ROLE = {
+  "table.activate": "waiter",
+  "table.assign": "waiter",
+  "pin.rotate": "waiter",
+  "item.add": "waiter",
+  "item.void": "waiter", // lo servido exige caja (se comprueba dentro)
+  "item.serve": "waiter",
+  "call.ack": "waiter",
+  "call.resolve": "waiter",
+  "audit.note": "waiter",
+  "order.pay": "cashier",
+  "rate.set": "manager",
+  "table.create": "manager",
+  "table.remove": "manager",
+  "product.add": "manager",
+  "product.update": "manager",
+  "product.active": "manager",
+  "category.add": "manager",
+  "demo.reset": "manager",
+};
+
+const ROLE_ERRORS = {
+  cashier: "solo caja o gerencia puede hacer esto",
+  manager: "solo gerencia o administración puede hacer esto",
+};
+
+// ─── Personal: PIN propio por empleado ──────────────────────────────────────
 // TTL configurable solo para poder probarlo (`--staff-ttl 2000` en los tests).
 const STAFF_TTL = Number(opt("staff-ttl", 12 * 3600 * 1000));
-const staffTokens = new Map(); // token → { role, name, at }
+const PIN_RE = /^\d{4,8}$/;
+const MAX_PIN_FAILS = 5;
+const LOCK_MS = 5 * 60 * 1000;
+const staffTokens = new Map(); // sha256(token) → { role, name, at }
 db.prepare("DELETE FROM staff_sessions WHERE at < ?").run(now() - STAFF_TTL);
 
-function staffLogin(role, name) {
-  if (!STAFF_ROLES.has(role)) return null;
-  const token = randomUUID();
-  const clean = String(name || role).slice(0, 40);
-  staffTokens.set(token, { role, name: clean, at: now() });
-  db.prepare("INSERT INTO staff_sessions (token, role, name, at) VALUES (?, ?, ?, ?)").run(token, role, clean, now());
-  return { token, role, name: clean };
+function hashPin(pin) {
+  const salt = randomBytes(16);
+  const key = scryptSync(String(pin), salt, 32);
+  return `scrypt$${salt.toString("hex")}$${key.toString("hex")}`;
+}
+
+function checkPin(pin, stored) {
+  const [, saltHex, keyHex] = String(stored).split("$");
+  const key = scryptSync(String(pin), Buffer.from(saltHex ?? "", "hex"), 32);
+  const expected = Buffer.from(keyHex ?? "", "hex");
+  return expected.length === key.length && timingSafeEqual(key, expected);
+}
+// Para nombres que no existen se gasta el mismo tiempo (no revela quién existe).
+const DUMMY_HASH = hashPin("000000");
+
+function createStaffUser(name, role, pin) {
+  const clean = String(name ?? "").trim().slice(0, 40);
+  if (clean.length < 2) throw new Error("nombre inválido");
+  if (!ROLE_RANK[role]) throw new Error("rol inválido");
+  if (!PIN_RE.test(String(pin))) throw new Error("el PIN debe tener de 4 a 8 dígitos");
+  if (db.prepare("SELECT 1 FROM staff_users WHERE name = ?").get(clean)) throw new Error("ya existe alguien con ese nombre");
+  const id = uid("usr");
+  db.prepare("INSERT INTO staff_users (id, name, role, pin_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    id,
+    clean,
+    role,
+    hashPin(pin),
+    now(),
+  );
+  return { id, name: clean, role };
+}
+
+function listStaffUsers() {
+  return db
+    .prepare("SELECT id, name, role, active, locked_until AS lockedUntil, created_at AS createdAt FROM staff_users ORDER BY name")
+    .all()
+    .map((u) => ({ ...u, active: Boolean(u.active) }));
+}
+
+if (DEMO && db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n === 0) {
+  for (const [name, role, pin] of [
+    ["Admin", "admin", "1111"],
+    ["Gerente", "manager", "4444"],
+    ["Caja", "cashier", "2222"],
+    ["Mesero", "waiter", "3333"],
+  ]) {
+    createStaffUser(name, role, pin);
+  }
+}
+
+function openSession(user) {
+  const token = randomBytes(32).toString("base64url");
+  const key = sha256(token);
+  const entry = { role: user.role, name: user.name, at: now() };
+  staffTokens.set(key, entry);
+  db.prepare("INSERT INTO staff_sessions (token, role, name, at) VALUES (?, ?, ?, ?)").run(key, entry.role, entry.name, entry.at);
+  return { token, role: entry.role, name: entry.name };
+}
+
+/** Login con nombre + PIN. Bloquea la cuenta 5 min tras 5 PIN errados. */
+function staffLogin(name, pin) {
+  const user = db.prepare("SELECT * FROM staff_users WHERE name = ?").get(String(name ?? "").trim().slice(0, 40));
+  if (!user || !user.active) {
+    checkPin(String(pin ?? ""), DUMMY_HASH);
+    return { ok: false, error: "nombre o PIN incorrecto" };
+  }
+  if (user.locked_until > now()) {
+    return { ok: false, error: "cuenta bloqueada unos minutos por PIN errados", locked: true };
+  }
+  if (!PIN_RE.test(String(pin ?? "")) || !checkPin(pin, user.pin_hash)) {
+    const failed = user.failed + 1;
+    const lock = failed >= MAX_PIN_FAILS ? now() + LOCK_MS : 0;
+    db.prepare("UPDATE staff_users SET failed = ?, locked_until = ? WHERE id = ?").run(lock ? 0 : failed, lock, user.id);
+    return { ok: false, error: "nombre o PIN incorrecto" };
+  }
+  db.prepare("UPDATE staff_users SET failed = 0, locked_until = 0 WHERE id = ?").run(user.id);
+  return { ok: true, ...openSession(user) };
 }
 
 function staffFrom(token) {
-  if (!token || typeof token !== "string") return null;
-  let entry = staffTokens.get(token);
+  if (!token || typeof token !== "string" || token.length > 100) return null;
+  const key = sha256(token);
+  let entry = staffTokens.get(key);
   if (!entry) {
-    const row = db.prepare("SELECT role, name, at FROM staff_sessions WHERE token = ?").get(token);
+    const row = db.prepare("SELECT role, name, at FROM staff_sessions WHERE token = ?").get(key);
     if (!row) return null;
     entry = { role: row.role, name: row.name, at: row.at };
-    staffTokens.set(token, entry);
+    staffTokens.set(key, entry);
   }
-  // La caducidad se comprueba en CADA uso (antes solo se limpiaba al arrancar).
+  // La caducidad se comprueba en CADA uso.
   if (now() - entry.at > STAFF_TTL) {
-    staffTokens.delete(token);
-    db.prepare("DELETE FROM staff_sessions WHERE token = ?").run(token);
+    revokeSession(token);
     return null;
   }
   return entry;
+}
+
+function revokeSession(token) {
+  const key = sha256(String(token));
+  staffTokens.delete(key);
+  db.prepare("DELETE FROM staff_sessions WHERE token = ?").run(key);
+}
+
+/** Al desactivar a alguien o cambiarle el rol/PIN, sus sesiones abiertas mueren. */
+function revokeSessionsOf(name) {
+  const lower = name.toLowerCase();
+  db.prepare("DELETE FROM staff_sessions WHERE name = ? COLLATE NOCASE").run(name);
+  for (const [key, entry] of staffTokens) if (entry.name.toLowerCase() === lower) staffTokens.delete(key);
+  for (const [res, meta] of clients) if (meta.staffName && meta.staffName.toLowerCase() === lower) res.end();
+}
+
+// Tickets de un solo uso para abrir el push (EventSource no manda cabeceras, y
+// así el token de personal nunca viaja en una URL que acaba en logs).
+const sseTickets = new Map(); // ticket → { staff, exp }
+function issueTicket(staff) {
+  const ticket = randomBytes(24).toString("base64url");
+  sseTickets.set(ticket, { staff, exp: now() + 60_000 });
+  return ticket;
+}
+function useTicket(ticket) {
+  if (!ticket) return null;
+  const entry = sseTickets.get(ticket);
+  sseTickets.delete(ticket);
+  return entry && entry.exp > now() ? entry.staff : null;
 }
 
 /**
@@ -736,23 +1002,35 @@ function mesaOf(url, s = state) {
 }
 
 /** ¿La petición trae credenciales de personal que ya no son válidas? */
-function staleStaff(req, url) {
-  const token = req.headers["x-staff-token"] ?? url.searchParams.get("staff");
+function staleStaff(req) {
+  const token = req.headers["x-staff-token"];
   return Boolean(token) && !staffFrom(token);
 }
 
 // ─── Ejecución de comandos ──────────────────────────────────────────────────
+/** Nunca se guardan tokens ni fotos en el registro de comandos. */
+function redact(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  const out = Array.isArray(payload) ? [] : {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (k === "token" || k === "pin") out[k] = "***";
+    else if (k === "imageUrl" && typeof v === "string" && v.length > 80) out[k] = `${v.slice(0, 40)}…`;
+    else out[k] = v && typeof v === "object" ? redact(v) : v;
+  }
+  return out;
+}
+
 function logCommand(actor, type, payload, ok, error) {
   let json = null;
   try {
-    json = JSON.stringify(payload ?? {}).slice(0, 2000);
+    json = JSON.stringify(redact(payload ?? {})).slice(0, 2000);
   } catch {
     json = null;
   }
   db.prepare("INSERT INTO commands (at, actor, type, payload, ok, error) VALUES (?, ?, ?, ?, ?, ?)").run(
     now(),
     String(actor ?? "").slice(0, 40),
-    type,
+    String(type).slice(0, 40),
     json,
     ok ? 1 : 0,
     error ? String(error).slice(0, 200) : null,
@@ -763,34 +1041,55 @@ function runCommand(type, payload, actor, staff) {
   if (PROD && type === "demo.reset") {
     return { ok: false, error: "comando deshabilitado en producción" };
   }
-  const handler = handlers[type];
-  if (!handler) return { ok: false, error: `comando desconocido: ${type}` };
-  if (STAFF_COMMANDS.has(type) && !staff) {
+  // Object.hasOwn: "constructor", "__proto__" o "toString" no son comandos.
+  const handler = Object.hasOwn(handlers, type) ? handlers[type] : null;
+  const isClient = CLIENT_COMMANDS.has(type);
+  const minRole = Object.hasOwn(COMMAND_ROLE, type) ? COMMAND_ROLE[type] : null;
+  if (!handler || (!isClient && !minRole)) return { ok: false, error: "comando desconocido" };
+  if (minRole && !staff) {
     logCommand(actor, type, payload, false, "sin sesión de personal");
     return { ok: false, error: "requiere sesión de personal", code: "staff_required" };
   }
-  if (MANAGER_COMMANDS.has(type) && staff && !MANAGER_ROLES.has(staff.role)) {
-    logCommand(actor, type, payload, false, "requiere rol de gerencia");
-    return { ok: false, error: "solo gerencia o administración puede cambiar la tasa del día" };
+  if (minRole && rank(staff.role) < rank(minRole)) {
+    logCommand(actor, type, payload, false, `requiere rol ${minRole}`);
+    const error = type === "rate.set" ? "solo gerencia o administración puede cambiar la tasa del día" : ROLE_ERRORS[minRole];
+    return { ok: false, error, code: "forbidden" };
   }
   // Se aplica sobre una copia: si falla la validación el estado no se toca.
   const next = structuredClone(state);
+  pendingAudit = [];
+  pendingImages = new Map();
   try {
     handler(next, payload ?? {}, actor, staff);
   } catch (err) {
+    pendingAudit = [];
+    pendingImages = new Map();
     logCommand(actor, type, payload, false, err.message);
     return { ok: false, error: err.message };
   }
   next.version = (state.version ?? 1) + 1;
+  // Estado, fotos y bitácora se guardan juntos o no se guarda nada.
+  const auditBefore = lastAudit;
+  db.exec("BEGIN");
+  try {
+    flushImages();
+    persist(next);
+    flushAudit();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    lastAudit = auditBefore;
+    pendingAudit = [];
+    throw err;
+  }
   state = next;
-  persist(state);
   logCommand(actor, type, payload, true, null);
   broadcast();
   return { ok: true, state };
 }
 
 // ─── SSE: push en vivo a todos los dispositivos ─────────────────────────────
-const clients = new Map(); // res → { staff, at }
+const clients = new Map(); // res → { staff, staffName, tableId, at, ip }
 
 function broadcast() {
   const staffJson = JSON.stringify(staffView(state));
@@ -822,8 +1121,12 @@ setInterval(() => {
       clients.delete(res);
       continue;
     }
+    if (meta.staff && now() - meta.at > STAFF_TTL) {
+      clients.delete(res);
+      res.end();
+      continue;
+    }
     res.write(": ping\n\n");
-    if (meta.staff && now() - meta.at > STAFF_TTL) meta.staff = false;
   }
 }, 20_000).unref();
 
@@ -895,15 +1198,17 @@ function cors(req, res) {
   res.setHeader("Access-Control-Max-Age", "86400");
 }
 
-/** IP real del cliente (con Cloudflare/nginx delante se lee la cabecera). */
+/** IP real del cliente. La cabecera del proxy solo vale si quien conecta es el propio equipo. */
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 function clientIp(req) {
-  if (TRUST_PROXY) {
+  const peer = req.socket.remoteAddress ?? "?";
+  if (TRUST_PROXY && LOOPBACK.has(peer)) {
     const cf = req.headers["cf-connecting-ip"];
-    if (typeof cf === "string" && cf.trim()) return cf.trim();
+    if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
     const xff = req.headers["x-forwarded-for"];
-    if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim();
+    if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim().slice(0, 64);
   }
-  return req.socket.remoteAddress ?? "?";
+  return peer;
 }
 
 function sendJson(res, status, body) {
@@ -911,15 +1216,17 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req, limit = 1_000_000) {
+function readJson(req, limit = 64_000) {
   return new Promise((done, fail) => {
     let size = 0;
     const chunks = [];
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        fail(new Error("payload demasiado grande"));
-        req.destroy();
+        // Se deja de guardar y se responde 413; el resto se descarta y la conexión se cierra.
+        req.removeAllListeners("data");
+        req.resume();
+        fail(Object.assign(new Error("payload demasiado grande"), { status: 413 }));
         return;
       }
       chunks.push(chunk);
@@ -927,7 +1234,8 @@ function readJson(req, limit = 1_000_000) {
     req.on("end", () => {
       if (chunks.length === 0) return done({});
       try {
-        done(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        done(body && typeof body === "object" && !Array.isArray(body) ? body : {});
       } catch {
         fail(new Error("JSON inválido"));
       }
@@ -946,54 +1254,63 @@ function lanUrls() {
   return urls;
 }
 
-function staffOf(req, url) {
-  return staffFrom(req.headers["x-staff-token"] ?? url.searchParams.get("staff"));
+/** El token de personal solo viaja en cabecera (nunca en la URL). */
+function staffOf(req) {
+  return staffFrom(req.headers["x-staff-token"]);
 }
 
-// ─── Rate limit del PIN de mesa (anti fuerza bruta) ──────────────────────────
-const joinAttempts = new Map(); // clave → timestamps
-function joinAllowed(key) {
-  const cutoff = now() - 120_000;
-  const hits = (joinAttempts.get(key) ?? []).filter((t) => t > cutoff);
-  if (hits.length >= 15) {
-    joinAttempts.set(key, hits);
-    return false;
-  }
-  hits.push(now());
-  joinAttempts.set(key, hits);
-  return true;
-}
-
-// Límite de altas de personal por IP (evita sembrar sesiones en masa).
-const loginAttempts = new Map();
-function loginAllowed(ip) {
-  const cutoff = now() - 300_000;
-  const hits = (loginAttempts.get(ip) ?? []).filter((t) => t > cutoff);
-  if (hits.length >= 20) {
-    loginAttempts.set(ip, hits);
-    return false;
-  }
-  hits.push(now());
-  loginAttempts.set(ip, hits);
-  return true;
-}
-
-// Se limpian de vez en cuando para que los mapas no crezcan sin control.
-setInterval(() => {
-  const cutoff = now() - 300_000;
-  for (const map of [joinAttempts, loginAttempts]) {
-    for (const [key, hits] of map) {
-      const live = hits.filter((t) => t > cutoff);
-      if (live.length === 0) map.delete(key);
-      else map.set(key, live);
+// ─── Límites de frecuencia (ventana deslizante en memoria) ──────────────────
+function limiter(max, windowMs) {
+  const hits = new Map();
+  const fn = (key) => {
+    const cutoff = now() - windowMs;
+    const list = (hits.get(key) ?? []).filter((t) => t > cutoff);
+    if (list.length >= max) {
+      hits.set(key, list);
+      return false;
     }
-  }
+    list.push(now());
+    hits.set(key, list);
+    return true;
+  };
+  fn.sweep = () => {
+    const cutoff = now() - windowMs;
+    for (const [key, list] of hits) {
+      const live = list.filter((t) => t > cutoff);
+      if (live.length === 0) hits.delete(key);
+      else hits.set(key, live);
+    }
+  };
+  return fn;
+}
+
+const joinAllowed = limiter(15, 120_000); // PIN de mesa por IP+mesa
+const loginAllowed = limiter(10, 300_000); // login de personal por IP
+const cmdAllowed = limiter(240, 60_000); // comandos por IP (un local entero puede compartir IP)
+const tableCmdAllowed = limiter(60, 60_000); // comandos de cliente por mesa
+// Fallos de PIN por mesa, de cualquier IP: a los 20 el PIN se cambia solo.
+const tablePinFails = limiter(20, 600_000);
+
+setInterval(() => {
+  for (const fn of [joinAllowed, loginAllowed, cmdAllowed, tableCmdAllowed, tablePinFails]) fn.sweep();
+  for (const [ticket, entry] of sseTickets) if (entry.exp < now()) sseTickets.delete(ticket);
 }, 120_000).unref();
+
+// Conexiones de push: tope global y por IP (un bar con Wi-Fi de invitados sale por una IP).
+const SSE_MAX = 1000;
+const SSE_MAX_PER_IP = 60;
+
+function sseCountFor(ip) {
+  let n = 0;
+  for (const meta of clients.values()) if (meta.ip === ip) n++;
+  return n;
+}
 
 // ─── Rutas de la API ────────────────────────────────────────────────────────
 async function handleApi(req, res, url) {
   const path = url.pathname;
-  const staff = staffOf(req, url);
+  const staff = staffOf(req);
+  const ip = clientIp(req);
 
   if (path === "/api/health") {
     return sendJson(res, 200, {
@@ -1003,43 +1320,89 @@ async function handleApi(req, res, url) {
       // Con dominio público no se exponen las IP internas del local.
       urls: PROD ? [] : lanUrls(),
       staff: Boolean(staff),
+      role: staff?.role ?? null,
+      name: staff?.name ?? null,
+      needsSetup: !PROD && db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n === 0,
     });
   }
 
   if (path === "/api/state") {
     if (staff) return sendJson(res, 200, staffView(state));
-    if (staleStaff(req, url)) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
+    if (staleStaff(req)) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
     return sendJson(res, 200, publicView(state, mesaOf(url)));
   }
 
   if (path === "/api/staff/login" && req.method === "POST") {
-    if (!loginAllowed(clientIp(req))) {
+    if (!loginAllowed(ip)) {
       return sendJson(res, 429, { ok: false, error: "demasiados intentos, espera unos minutos" });
     }
-    const body = await readJson(req);
-    const session = staffLogin(body.role, body.name);
-    if (!session) return sendJson(res, 400, { ok: false, error: "rol no autorizado" });
-    logCommand(session.name, "staff.login", { role: session.role }, true, null);
-    return sendJson(res, 200, { ok: true, ...session, state });
+    const body = await readJson(req, 2_000);
+    const result = staffLogin(body.name, body.pin);
+    logCommand(String(body.name ?? "").slice(0, 40), "staff.login", { ip }, result.ok, result.ok ? null : result.error);
+    if (!result.ok) return sendJson(res, 401, { ok: false, error: result.error });
+    return sendJson(res, 200, { ok: true, token: result.token, role: result.role, name: result.name, state: staffView(state) });
+  }
+
+  if (path === "/api/staff/logout" && req.method === "POST") {
+    const token = req.headers["x-staff-token"];
+    if (token) revokeSession(token);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // Primer arranque en la red del local: crea al administrador sin tocar la consola.
+  // En --prod no existe: el primer admin se crea con `node server/staff.mjs`.
+  if (path === "/api/staff/setup" && req.method === "POST") {
+    if (PROD) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
+    if (!loginAllowed(ip)) return sendJson(res, 429, { ok: false, error: "demasiados intentos" });
+    const body = await readJson(req, 2_000);
+    if (db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n > 0) {
+      return sendJson(res, 409, { ok: false, error: "el local ya tiene personal configurado" });
+    }
+    try {
+      const user = createStaffUser(body.name, "admin", body.pin);
+      const session = openSession(user);
+      return sendJson(res, 200, { ok: true, ...session, state: staffView(state) });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Equipo: gerencia ve y gestiona; solo administración crea/toca otros admin.
+  if (path === "/api/staff/users") {
+    if (!staff) return sendJson(res, 401, { ok: false, error: "requiere sesión de personal" });
+    if (rank(staff.role) < rank("manager")) return sendJson(res, 403, { ok: false, error: ROLE_ERRORS.manager });
+    if (req.method === "GET") return sendJson(res, 200, { ok: true, users: listStaffUsers() });
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "método no permitido" });
+    const body = await readJson(req, 2_000);
+    try {
+      const out = manageStaff(staff, body);
+      return sendJson(res, 200, { ok: true, ...out, users: listStaffUsers() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
   }
 
   if (path === "/api/join" && req.method === "POST") {
-    const body = await readJson(req);
-    const ref = String(body.tableId ?? "");
+    const body = await readJson(req, 2_000);
+    const ref = String(body.tableId ?? "").slice(0, 40);
     const code = String(body.code ?? "").trim();
-    const ip = clientIp(req);
-    if (!joinAllowed(`${ip}|${ref}`)) {
+    const mesa = findMesa(state, ref);
+    // La clave usa el id real: "01" y "m-01" son la misma mesa para el límite.
+    if (!joinAllowed(`${ip}|${mesa?.id ?? ref}`)) {
       return sendJson(res, 429, { ok: false, error: "demasiados intentos, espera un minuto" });
     }
-    const mesa = findMesa(state, ref);
     if (!mesa || mesa.status !== "open" || !mesa.clientToken || !mesa.joinCode) {
       return sendJson(res, 200, { ok: false, error: "la mesa no está disponible" });
     }
     if (!/^\d{4}$/.test(code) || code !== mesa.joinCode) {
-      logCommand(`cliente:${ref}`, "mesa.join", { code }, false, "PIN incorrecto");
+      logCommand(`cliente:${mesa.stationId}`, "mesa.join", { ip }, false, "PIN incorrecto");
+      if (!tablePinFails(mesa.id)) {
+        // Demasiados fallos entre todas las IP: el PIN cambia y el mesero dicta el nuevo.
+        rotatePinAfterAttack(mesa.id);
+      }
       return sendJson(res, 200, { ok: false, error: "PIN incorrecto" });
     }
-    logCommand(`cliente:${ref}`, "mesa.join", { ok: true }, true, null);
+    logCommand(`cliente:${mesa.stationId}`, "mesa.join", { ip }, true, null);
     return sendJson(res, 200, {
       ok: true,
       tableId: mesa.id,
@@ -1050,11 +1413,21 @@ async function handleApi(req, res, url) {
   }
 
   if (path === "/api/cmd" && req.method === "POST") {
-    const body = await readJson(req, 8_000_000);
-    const type = String(body.type ?? "");
-    const actor = staff?.name ?? String(body.actor ?? "sistema");
-    const result = runCommand(type, body.payload ?? {}, actor, staff);
-    if (!result.ok) return sendJson(res, result.code === "staff_required" ? 401 : 200, result);
+    if (!cmdAllowed(ip)) return sendJson(res, 429, { ok: false, error: "demasiadas peticiones, espera un momento" });
+    // Los comandos con foto de producto pueden pesar; el resto es diminuto.
+    const body = await readJson(req, staff ? 1_000_000 : 16_000);
+    const type = String(body.type ?? "").slice(0, 40);
+    const payload = body.payload && typeof body.payload === "object" ? body.payload : {};
+    if (!staff && !tableCmdAllowed(String(payload.tableId ?? ip))) {
+      return sendJson(res, 429, { ok: false, error: "demasiadas peticiones desde esta mesa" });
+    }
+    // El autor lo pone el servidor: el personal por su sesión, el cliente por su mesa.
+    const actor = staff?.name ?? `cliente:${String(payload.tableId ?? "?").slice(0, 12)}`;
+    const result = runCommand(type, payload, actor, staff);
+    if (!result.ok) {
+      const status = result.code === "staff_required" ? 401 : result.code === "forbidden" ? 403 : 200;
+      return sendJson(res, status, result);
+    }
     return sendJson(res, 200, {
       ok: true,
       version: state.version,
@@ -1064,14 +1437,25 @@ async function handleApi(req, res, url) {
 
   if (path === "/api/demo/reset" && req.method === "POST") {
     // Con datos reales el borrado de la demo no existe.
-    if (PROD) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
+    if (PROD || !DEMO) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
     const result = runCommand("demo.reset", {}, staff?.name ?? "sistema", staff);
     return sendJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, version: state.version } : result);
   }
 
+  // Ticket de un solo uso para abrir el push como personal.
+  if (path === "/api/events/ticket" && req.method === "POST") {
+    if (!staff) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
+    return sendJson(res, 200, { ok: true, ticket: issueTicket(staff) });
+  }
+
   if (path === "/api/events") {
-    if (staleStaff(req, url)) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
-    const viewer = staff ? null : mesaOf(url);
+    const ticket = url.searchParams.get("ticket");
+    const streamStaff = useTicket(ticket);
+    if (ticket && !streamStaff) return sendJson(res, 401, { ok: false, error: "ticket inválido o vencido" });
+    if (clients.size >= SSE_MAX || sseCountFor(ip) >= SSE_MAX_PER_IP) {
+      return sendJson(res, 503, { ok: false, error: "demasiadas conexiones" });
+    }
+    const viewer = streamStaff ? null : mesaOf(url);
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store",
@@ -1079,13 +1463,105 @@ async function handleApi(req, res, url) {
       "x-accel-buffering": "no",
     });
     res.write("retry: 2000\n\n");
-    clients.set(res, { staff: Boolean(staff), tableId: viewer?.id ?? null, at: staff?.at ?? 0 });
-    res.write(`event: state\ndata: ${JSON.stringify(staff ? staffView(state) : publicView(state, viewer))}\n\n`);
+    clients.set(res, {
+      staff: Boolean(streamStaff),
+      staffName: streamStaff?.name ?? null,
+      tableId: viewer?.id ?? null,
+      at: streamStaff?.at ?? 0,
+      ip,
+    });
+    res.write(`event: state\ndata: ${JSON.stringify(streamStaff ? staffView(state) : publicView(state, viewer))}\n\n`);
     req.on("close", () => clients.delete(res));
     return;
   }
 
   return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
+}
+
+/** Cambia el PIN de una mesa atacada y lo deja en la bitácora. */
+function rotatePinAfterAttack(tableId) {
+  const next = structuredClone(state);
+  const mesa = next.mesas.find((m) => m.id === tableId);
+  if (!mesa || mesa.status !== "open") return;
+  mesa.joinCode = newJoinCode();
+  pendingAudit = [];
+  audit(next, `mesa.pin_bloqueado (${mesa.label}: demasiados PIN errados)`, "sistema", "table");
+  next.version = (state.version ?? 1) + 1;
+  db.exec("BEGIN");
+  persist(next);
+  flushAudit();
+  db.exec("COMMIT");
+  state = next;
+  broadcast();
+}
+
+/** Altas, bajas, cambio de rol y de PIN del personal. */
+function manageStaff(actor, body) {
+  const action = String(body.action ?? "");
+  const isAdmin = actor.role === "admin";
+  if (action === "create") {
+    const role = String(body.role ?? "");
+    if (role === "admin" && !isAdmin) throw new Error("solo administración crea administradores");
+    const user = createStaffUser(body.name, role, body.pin);
+    pendingAudit = [];
+    const next = structuredClone(state);
+    audit(next, `personal.crear (${user.name} · ${role})`, actor.name, "staff");
+    commitSide(next);
+    return { user };
+  }
+  const user = db.prepare("SELECT * FROM staff_users WHERE id = ?").get(String(body.id ?? ""));
+  if (!user) throw new Error("persona no encontrada");
+  if (user.role === "admin" && !isAdmin) throw new Error("solo administración modifica a un administrador");
+  const next = structuredClone(state);
+  pendingAudit = [];
+  if (action === "pin") {
+    if (!PIN_RE.test(String(body.pin ?? ""))) throw new Error("el PIN debe tener de 4 a 8 dígitos");
+    db.prepare("UPDATE staff_users SET pin_hash = ?, failed = 0, locked_until = 0 WHERE id = ?").run(hashPin(body.pin), user.id);
+    audit(next, `personal.cambiar_pin (${user.name})`, actor.name, "staff");
+  } else if (action === "active") {
+    const active = Boolean(body.active);
+    if (!active && user.name.toLowerCase() === actor.name.toLowerCase()) throw new Error("no puedes desactivarte a ti mismo");
+    db.prepare("UPDATE staff_users SET active = ? WHERE id = ?").run(active ? 1 : 0, user.id);
+    audit(next, `personal.${active ? "activar" : "desactivar"} (${user.name})`, actor.name, "staff");
+  } else if (action === "role") {
+    const role = String(body.role ?? "");
+    if (!ROLE_RANK[role]) throw new Error("rol inválido");
+    if (role === "admin" && !isAdmin) throw new Error("solo administración asigna el rol de administrador");
+    db.prepare("UPDATE staff_users SET role = ? WHERE id = ?").run(role, user.id);
+    audit(next, `personal.rol (${user.name} → ${role})`, actor.name, "staff");
+  } else {
+    throw new Error("acción desconocida");
+  }
+  // Cualquier cambio cierra las sesiones abiertas de esa persona.
+  revokeSessionsOf(user.name);
+  commitSide(next);
+  return {};
+}
+
+function commitSide(next) {
+  next.version = (state.version ?? 1) + 1;
+  db.exec("BEGIN");
+  persist(next);
+  flushAudit();
+  db.exec("COMMIT");
+  state = next;
+  broadcast();
+}
+
+/** Fotos de producto (guardadas por su hash: nunca cambian, caché para siempre). */
+function serveImage(req, res, url) {
+  const match = /^\/img\/([0-9a-f]{64})$/.exec(url.pathname);
+  const row = match && db.prepare("SELECT mime, data FROM images WHERE hash = ?").get(match[1]);
+  if (!row) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    return res.end("no encontrado");
+  }
+  res.writeHead(200, {
+    "content-type": row.mime,
+    "cache-control": "public, max-age=31536000, immutable",
+    "content-length": row.data.length,
+  });
+  res.end(req.method === "HEAD" ? undefined : Buffer.from(row.data));
 }
 
 // ─── Archivos estáticos (web/dist) ──────────────────────────────────────────
@@ -1140,6 +1616,32 @@ function serveStatic(req, res, url) {
 }
 
 // ─── Arranque ───────────────────────────────────────────────────────────────
+function runMaintenance() {
+  pendingImages = new Map();
+  const next = structuredClone(state);
+  if (!maintainState(next)) return;
+  db.exec("BEGIN");
+  flushImages();
+  persist(next);
+  db.exec("COMMIT");
+  state = next;
+  broadcast();
+}
+runMaintenance();
+setInterval(runMaintenance, 3600_000).unref();
+
+const brokenAt = verifyAuditChain();
+if (brokenAt !== null) {
+  console.error(`⚠ ALERTA: la bitácora fue alterada a mano (entrada #${brokenAt}). Revisa audit_log.`);
+}
+if (db.prepare("SELECT COUNT(*) AS n FROM staff_users WHERE active = 1").get().n === 0) {
+  console.warn(
+    PROD
+      ? "⚠ No hay personal. Crea el primer administrador: node server/staff.mjs add --name \"Ana\" --role admin --pin 123456"
+      : "⚠ No hay personal: abre la app y crea el primer administrador (o usa server/staff.mjs).",
+  );
+}
+
 const server = createServer(async (req, res) => {
   securityHeaders(res);
   cors(req, res);
@@ -1161,10 +1663,13 @@ const server = createServer(async (req, res) => {
       return await handleApi(req, res, url);
     } catch (err) {
       console.error("error en API:", err.message);
-      if (!res.headersSent) return sendJson(res, 400, { ok: false, error: err.message ?? "solicitud inválida" });
+      if (err.status === 413) res.setHeader("connection", "close");
+      if (!res.headersSent) return sendJson(res, err.status ?? 400, { ok: false, error: err.status ? err.message : "solicitud inválida" });
       return res.end();
     }
   }
+
+  if (url.pathname.startsWith("/img/")) return serveImage(req, res, url);
 
   return serveStatic(req, res, url);
 });

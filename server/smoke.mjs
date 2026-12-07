@@ -124,9 +124,12 @@ try {
     assert.equal(staleStaff.status, 401);
   });
 
-  const login = await post("/api/staff/login", { role: "waiter", name: "Mesero Smoke" });
+  const login = await post("/api/staff/login", { name: "Mesero", pin: "3333" });
   assert.equal(login.json.ok, true, "login de personal");
   const staff = login.json.token;
+  // Cada comando con el rol que le toca: mesero, caja y gerencia.
+  const cash = (await post("/api/staff/login", { name: "Caja", pin: "2222" })).json.token;
+  const mgr = (await post("/api/staff/login", { name: "Gerente", pin: "4444" })).json.token;
 
   const staffState = await getState(staff);
   check("la vista de personal incluye el PIN", () => {
@@ -281,7 +284,7 @@ try {
   const short = await post(
     "/api/cmd",
     { type: "order.pay", payload: { tableId: "m-03", payments: [{ method: "efectivo_divisas", amountMinor: 100 }] } },
-    staff,
+    cash,
   );
   check("cobro insuficiente se rechaza", () => {
     assert.equal(short.json.ok, false);
@@ -294,7 +297,7 @@ try {
       type: "order.pay",
       payload: { tableId: "m-03", payments: [{ method: "efectivo_divisas", amountMinor: total, reference: "—" }] },
     },
-    staff,
+    cash,
   );
   check("cobro completo cierra la mesa y revoca el token", () => {
     assert.equal(pay.json.ok, true);
@@ -340,7 +343,7 @@ try {
   const created = await post(
     "/api/cmd",
     { type: "table.create", payload: { label: "Mesa Terraza", zone: "Terraza", capacity: 4 } },
-    staff,
+    mgr,
   );
   check("crear mesa desde el panel asigna una estación nueva", () => {
     assert.equal(created.json.ok, true);
@@ -352,7 +355,7 @@ try {
   const price = await post(
     "/api/cmd",
     { type: "product.update", payload: { id: "p-polar", patch: { priceMinor: 260, categoryId: "cat-cervezas" } } },
-    staff,
+    mgr,
   );
   check("editar el precio del catálogo se refleja en el servidor", () => {
     assert.equal(price.json.ok, true);
@@ -366,8 +369,6 @@ try {
     assert.match(waiterRate.json.error, /gerencia/i);
   });
 
-  const mgrLogin = await post("/api/staff/login", { role: "manager", name: "Gerente Smoke" });
-  const mgr = mgrLogin.json.token;
 
   const activateBs = await post("/api/cmd", { type: "table.activate", payload: { tableId: "m-02", mode: "grupal" } }, staff);
   check("se abre una mesa para cobrar en bolívares", () => assert.equal(activateBs.json.ok, true));
@@ -383,7 +384,7 @@ try {
         payments: [{ method: "pago_movil", amountMinor: 700, currency: "VES", originalMinor: 25561, fxRateMicro: 365150 }],
       },
     },
-    staff,
+    cash,
   );
   check("sin tasa cargada no se puede cobrar en bolívares", () => {
     assert.equal(noRate.json.ok, false);
@@ -395,7 +396,7 @@ try {
     assert.equal(setRate.json.ok, true);
     assert.equal(setRate.json.state.rate.bsPerUsdMicro, 365150);
     assert.match(setRate.json.state.rate.date, /^\d{4}-\d{2}-\d{2}$/);
-    assert.equal(setRate.json.state.rate.updatedBy, "Gerente Smoke");
+    assert.equal(setRate.json.state.rate.updatedBy, "Gerente");
   });
 
   const publicRate = await getState();
@@ -412,7 +413,7 @@ try {
         payments: [{ method: "pago_movil", amountMinor: 700, currency: "VES", originalMinor: 25561, fxRateMicro: 350000 }],
       },
     },
-    staff,
+    cash,
   );
   check("un cobro con una tasa vieja se rechaza", () => {
     assert.equal(staleRate.json.ok, false);
@@ -428,7 +429,7 @@ try {
         payments: [{ method: "pago_movil", amountMinor: 700, currency: "VES", originalMinor: 100, fxRateMicro: 365150 }],
       },
     },
-    staff,
+    cash,
   );
   check("un monto en Bs. que no cuadra con la tasa se rechaza", () => {
     assert.equal(mismatch.json.ok, false);
@@ -454,7 +455,7 @@ try {
         ],
       },
     },
-    staff,
+    cash,
   );
   check("el cobro en bolívares guarda la tasa con la que se cobró", () => {
     assert.equal(payBs.json.ok, true);
@@ -475,7 +476,7 @@ try {
     assert.equal(opened.json.ok, true);
     const mesa = opened.json.state.mesas.find((m) => m.id === "m-04");
     assert.equal(mesa.status, "open");
-    assert.equal(mesa.waiter, "Mesero Smoke");
+    assert.equal(mesa.waiter, "Mesero");
     assert.ok(mesa.waiterAt > 0);
   });
 

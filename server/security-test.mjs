@@ -43,7 +43,11 @@ cleanDb(DB2);
 function startServer({ port = PORT, ttl = null, db = DB } = {}) {
   const args = ["server/index.mjs", "--prod", "--demo", "--port", String(port), "--db", db, "--origin", ORIGIN];
   if (ttl) args.push("--staff-ttl", ttl);
-  const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, args, {
+    cwd: ROOT,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, BARRALAN_ALLOW_DEMO_PROD: "1" },
+  });
   let stderr = "";
   child.stderr.on("data", (d) => {
     stderr += d.toString();
@@ -175,10 +179,10 @@ try {
   // 4. Credenciales inválidas se rechazan (no degradan a vista pública).
   const badState = await fetch(`${BASE}/api/state`, { headers: { "x-staff-token": "falso" } });
   check("un token de personal inválido devuelve 401", () => assert.equal(badState.status, 401));
-  const badQuery = await fetch(`${BASE}/api/state?staff=falso`);
-  check("un token de personal inválido por query devuelve 401", () => assert.equal(badQuery.status, 401));
-  const badSse = await fetch(`${BASE}/api/events?staff=falso`);
-  check("SSE con token de personal inválido devuelve 401", () => assert.equal(badSse.status, 401));
+  const badQuery = await fetch(`${BASE}/api/state?staff=falso`).then((r) => r.json());
+  check("un token de personal en la URL se ignora (solo vista pública)", () => assert.equal(badQuery.scope, "public"));
+  const badSse = await fetch(`${BASE}/api/events?ticket=falso`);
+  check("SSE con ticket de personal inválido devuelve 401", () => assert.equal(badSse.status, 401));
 
   // 5. Sin sesión no se puede operar en mesas.
   const noStaff = await post("/api/cmd", { type: "pin.rotate", payload: { tableId: "m-03" } });
@@ -187,7 +191,7 @@ try {
   check("comando desconocido se rechaza", () => assert.equal(unknown.json.ok, false));
 
   // 6. Sesión de personal válida.
-  const login = await post("/api/staff/login", { role: "manager", name: "QA" });
+  const login = await post("/api/staff/login", { name: "Gerente", pin: "4444" });
   assert.equal(login.json.ok, true, "login de personal para el resto de pruebas");
   const staffToken = login.json.token;
 
@@ -198,10 +202,10 @@ try {
   check("el comando demo.reset se rechaza en producción", () => assert.equal(resetCmd.json.ok, false));
 
   // 7b. La tasa del día: la carga gerencia; caja y anónimos no la tocan.
-  const cashierLogin = await post("/api/staff/login", { role: "cashier", name: "Caja QA" });
+  const cashierLogin = await post("/api/staff/login", { name: "Caja", pin: "2222" });
   const cashierToken = cashierLogin.json.token;
   assert.ok(cashierToken, "sesión de caja para probar el permiso de la tasa");
-  const waiterLogin = await post("/api/staff/login", { role: "waiter", name: "Mesero QA" });
+  const waiterLogin = await post("/api/staff/login", { name: "Mesero", pin: "3333" });
   const waiterToken = waiterLogin.json.token;
   assert.ok(waiterToken, "sesión de mesero para probar la asignación de mesas");
 
@@ -237,15 +241,15 @@ try {
   check("la referencia de mesa no permite inyección", () => assert.equal(injection.json.ok, false));
 
   // 12. Roles y altas de personal.
-  const badRole = await post("/api/staff/login", { role: "client", name: "intruso" });
-  check("el rol de cliente no obtiene sesión de personal", () => assert.equal(badRole.status, 400));
+  const badRole = await post("/api/staff/login", { role: "admin", name: "intruso" });
+  check("pedir un rol sin PIN no abre sesión de personal", () => assert.equal(badRole.status, 401));
 
   let lastLogin = 0;
-  for (let i = 0; i < 21; i++) {
-    const res = await post("/api/staff/login", { role: "waiter", name: `spam-${i}` });
+  for (let i = 0; i < 11; i++) {
+    const res = await post("/api/staff/login", { name: `spam-${i}`, pin: "0000" });
     lastLogin = res.status;
   }
-  check("las altas de personal se limitan por IP", () => assert.equal(lastLogin, 429));
+  check("los intentos de login se limitan por IP", () => assert.equal(lastLogin, 429));
 
   // 13. Payload gigante rechazado.
   let hugeAccepted = false;
@@ -335,7 +339,7 @@ try {
     const l = await fetch(`${base2}/api/staff/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ role: "cashier", name: "TTL" }),
+      body: JSON.stringify({ name: "Caja", pin: "2222" }),
     }).then((r) => r.json());
     const fresh = await fetch(`${base2}/api/state`, { headers: { "x-staff-token": l.token } });
     check("la sesión de personal es válida al abrirse", () => assert.equal(fresh.status, 200));

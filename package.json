@@ -14,13 +14,19 @@
     "seed:gen": "node server/gen-seed.mjs",
     "test:server": "node server/smoke.mjs",
     "test:security": "node server/security-test.mjs",
-    "test": "node server/smoke.mjs && node server/security-test.mjs",
+    "test": "node server/smoke.mjs && node server/security-test.mjs && node server/pentest.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "check": "npm --workspace web run lint && cargo check --manifest-path src-tauri/Cargo.toml"
+    "check": "npm --workspace web run lint && cargo check --manifest-path src-tauri/Cargo.toml",
+    "test:pentest": "node server/pentest.mjs",
+    "staff": "node server/staff.mjs"
   },
-  "workspaces": ["web"],
-  "engines": { "node": ">=24" },
+  "workspaces": [
+    "web"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
   }
