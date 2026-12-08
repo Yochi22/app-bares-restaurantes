@@ -1485,7 +1485,10 @@ function clientIp(req) {
 /** La propia PC de caja, sin pasar por el túnel ni por un proxy. */
 function isLocalConsole(req) {
   const h = req.headers;
-  return LOOPBACK.has(req.socket.remoteAddress ?? "") && !h["cf-connecting-ip"] && !h["x-forwarded-for"] && !h["cf-ray"];
+  const host = String(h.host ?? "").replace(/:\d+$/, "").toLowerCase();
+  const localHost = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+  const proxied = h["cf-connecting-ip"] || h["x-forwarded-for"] || h["cf-ray"] || h["forwarded"] || h["x-forwarded-host"] || h["x-real-ip"];
+  return localHost && LOOPBACK.has(req.socket.remoteAddress ?? "") && !proxied;
 }
 
 function sendJson(res, status, body) {
@@ -1846,7 +1849,7 @@ async function handleApi(req, res, url) {
       ip,
     });
     res.write(`event: state\ndata: ${JSON.stringify(streamStaff ? staffView(state) : publicView(state, viewer))}\n\n`);
-    req.on("close", () => clients.delete(res));
+    res.on("close", () => clients.delete(res));
     return;
   }
 
