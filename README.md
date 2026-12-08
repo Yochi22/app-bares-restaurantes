@@ -41,7 +41,7 @@ facturación (con una impresora y una imprenta falsas) y un ciclo completo de re
 
 ## Poner un local a funcionar
 
-Ver [docs/PRODUCCION.md](docs/PRODUCCION.md). Para facturar: [docs/SENIAT.md](docs/SENIAT.md).
+Ver [docs/GUIA-PC-NUEVA.md](docs/GUIA-PC-NUEVA.md) (paso a paso) y [docs/PRODUCCION.md](docs/PRODUCCION.md). Para facturar: [docs/SENIAT.md](docs/SENIAT.md).
 
 ## Lo que todavía no está probado con equipo real
 
