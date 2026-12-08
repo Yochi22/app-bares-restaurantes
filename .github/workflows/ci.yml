@@ -43,7 +43,7 @@ jobs:
           sudo systemctl restart barralan
           sleep 3
           curl -fsS http://127.0.0.1:8080/api/health
-          ls /var/lib/barralan/respaldos /mnt/respaldos-usb
+          sudo ls /var/lib/barralan/respaldos /mnt/respaldos-usb
       - name: Reinstalar no toca la base
         run: |
           sudo bash deploy/install.sh --skip-tests
