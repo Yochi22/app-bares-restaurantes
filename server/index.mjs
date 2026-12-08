@@ -1524,14 +1524,31 @@ function readJson(req, limit = 64_000) {
   });
 }
 
+// VPN, Tailscale y máquinas virtuales también tienen IP; la del Wi-Fi o el
+// cable va primero porque es la que usan meseros y el QR.
+const VIRTUAL_IF = /vpn|proton|nord|wireguard|^wg|tailscale|zerotier|hamachi|virtualbox|vmware|vethernet|hyper-v|docker|wsl|tun|tap|utun|loopback/i;
+
+function ipScore(name, address) {
+  let score = 0;
+  if (VIRTUAL_IF.test(name)) score += 100;
+  const [a, b] = address.split(".").map(Number);
+  if (a === 192 && b === 168) score += 0;
+  else if (a === 172 && b >= 16 && b <= 31) score += 10;
+  else if (a === 10) score += 20;
+  else if (a === 100 && b >= 64 && b <= 127) score += 90;
+  else if (a === 169 && b === 254) score += 95;
+  else score += 50;
+  return score;
+}
+
 function lanUrls() {
-  const urls = [];
-  for (const list of Object.values(networkInterfaces())) {
+  const found = [];
+  for (const [name, list] of Object.entries(networkInterfaces())) {
     for (const net of list ?? []) {
-      if (net.family === "IPv4" && !net.internal) urls.push(`http://${net.address}:${PORT}`);
+      if (net.family === "IPv4" && !net.internal) found.push({ score: ipScore(name, net.address), address: net.address });
     }
   }
-  return urls;
+  return found.sort((x, y) => x.score - y.score).map((n) => `http://${n.address}:${PORT}`);
 }
 
 /** El token de personal solo viaja en cabecera (nunca en la URL). */
