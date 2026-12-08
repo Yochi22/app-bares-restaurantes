@@ -1,0 +1,33 @@
+{
+  "provider": "Nombre de la imprenta",
+  "endpoint": "https://api.imprenta-ejemplo.com/v1/facturas",
+  "authHeader": "Authorization",
+  "authScheme": "Bearer",
+  "amountsAs": "decimal",
+  "static": { "tipoDocumento": "01", "moneda": "USD" },
+  "fieldMap": {
+    "emisor.rif": "business.rif",
+    "emisor.razonSocial": "business.name",
+    "documento.serie": "series",
+    "documento.numero": "number",
+    "documento.fecha": "issuedAt",
+    "totales.baseImponible": "baseAmount",
+    "totales.iva": "ivaAmount",
+    "totales.exento": "exentoAmount",
+    "totales.igtf": "igtfAmount",
+    "totales.total": "totalAmount",
+    "tasa": "rate.bsPerUsdMicro"
+  },
+  "itemsPath": "detalle",
+  "itemMap": {
+    "descripcion": "name",
+    "cantidad": "qty",
+    "precioUnitario": "unitPrice",
+    "total": "total",
+    "alicuota": "ivaRate"
+  },
+  "response": {
+    "controlNumber": "data.numeroControl",
+    "url": "data.urlPdf"
+  }
+}
