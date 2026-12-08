@@ -145,6 +145,6 @@ cat <<MSG
 ✔ BarraLAN instalado.
   En esta PC:      http://localhost:8080
   Meseros (Wi-Fi): http://${IP:-IP-DE-ESTA-PC}:8080
-  Datos:           $DATA   (respaldos cada 15 min en $DATA/respaldos)
+  Datos:           $DATA   (respaldos cada hora en $DATA/respaldos)
   Ajustes extra:   $ENV_FILE  (luego: sudo systemctl restart barralan)
 MSG

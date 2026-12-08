@@ -8,7 +8,7 @@ Si se cae internet, el local sigue trabajando.
 - Nota de Consumo incluida. Factura SENIAT opcional (imprenta digital o impresora fiscal).
 - Comandas y tickets en impresoras térmicas de red (80 mm).
 - Corte X y Corte Z con arqueo por método de pago.
-- Respaldos automáticos cada 15 minutos, cifrados, con copia en una segunda unidad.
+- Respaldos automáticos cada hora (configurable), cifrados, con copia opcional en otra carpeta o en la nube.
 - PIN por empleado, permisos por rol y bitácora que detecta ediciones a mano.
 
 ## Qué hay en el repo

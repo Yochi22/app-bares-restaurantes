@@ -2010,7 +2010,7 @@ setInterval(runMaintenance, 3600_000).unref();
 
 const BACKUP_DIR = resolve(ROOT, opt("backup-dir", process.env.BARRALAN_BACKUP_DIR ?? join(dirname(DB_PATH), "backups")));
 const BACKUP_MIRROR = opt("backup-mirror", process.env.BARRALAN_BACKUP_MIRROR ?? "");
-const BACKUP_MINUTES = Number(opt("backup-every", process.env.BARRALAN_BACKUP_EVERY ?? (DEMO ? 0 : 15)));
+const BACKUP_MINUTES = Number(opt("backup-every", process.env.BARRALAN_BACKUP_EVERY ?? (DEMO ? 0 : 60)));
 let backupLast = null;
 let backupVersion = -1;
 

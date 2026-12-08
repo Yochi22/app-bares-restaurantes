@@ -51,6 +51,7 @@ fn request_shutdown(port: u16, token: &str) -> bool {
 
 struct Config {
     port: u16,
+    backup_every: u64,
     backup_mirror: Option<String>,
     backup_key: Option<String>,
     fiscal_spool: Option<String>,
@@ -63,6 +64,7 @@ fn read_config(dir: &Path) -> Config {
     if !path.exists() {
         let sample = serde_json::json!({
             "port": 8080,
+            "backupEvery": 60,
             "backupMirror": "",
             "backupKey": "",
             "fiscalSpool": "",
@@ -84,6 +86,7 @@ fn read_config(dir: &Path) -> Config {
     };
     Config {
         port: v.get("port").and_then(|p| p.as_u64()).map(|p| p as u16).unwrap_or(8080),
+        backup_every: v.get("backupEvery").and_then(|p| p.as_u64()).unwrap_or(60),
         backup_mirror: text("backupMirror"),
         backup_key: text("backupKey"),
         fiscal_spool: text("fiscalSpool"),
@@ -125,6 +128,7 @@ fn start_server(app: &AppHandle, cfg: &Config, data: &Path, token: &str) -> Resu
         .arg(data.join("barralan.sqlite"))
         .arg("--backup-dir")
         .arg(data.join("respaldos"))
+        .args(["--backup-every", &cfg.backup_every.to_string()])
         .current_dir(&res)
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err))

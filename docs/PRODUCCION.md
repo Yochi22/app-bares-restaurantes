@@ -35,6 +35,7 @@ mismo icono). Ahí está `config.json`:
 ```json
 {
   "port": 8080,
+  "backupEvery": 60,
   "backupMirror": "E:\\respaldos-barralan",
   "backupKey": "una frase larga que anotas en papel",
   "fiscalSpool": "",
@@ -93,7 +94,9 @@ por minuto por IP) y dejar el WAF administrado activo.
 
 ## 5. Respaldos
 
-- Cada 15 minutos (si hubo cambios) y al apagar el servidor.
+- Cada hora (solo si hubo cambios) y al apagar el servidor. Se cambia con `"backupEvery"` en
+  `config.json` (minutos; `0` = solo al apagar) o `BARRALAN_BACKUP_EVERY` en Linux.
+- Cada respaldo pesa poco (comprimido): un local con meses de ventas ocupa unos pocos MB.
 - Se guardan las últimas 24 horas completas y uno por día durante 30 días.
 - Con `backupKey` / `--backup-key` van cifrados (AES-256-GCM). Sin esa frase no se pueden
   restaurar: anótala en papel y guárdala fuera de la caja.
