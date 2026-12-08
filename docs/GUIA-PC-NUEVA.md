@@ -30,6 +30,11 @@ Tiempo total: 1 a 2 horas. Hazlo con el local cerrado.
 5. Sin puertos abiertos. WPS y UPnP apagados.
 6. Conecta la PC de caja al Wi-Fi de personal (mejor por cable).
 
+**Router Xiaomi:** se entra por `192.168.31.1` (o la app Mi WiFi / Xiaomi Home), así que las IP serán `192.168.31.x`.
+La red de clientes se crea en **Ajustes → Wi-Fi de invitados**, no separando 2,4 GHz y 5 GHz: dos redes con distinta clave
+por banda siguen siendo la misma red y no aíslan nada. El Wi-Fi de invitados de Xiaomi ya viene aislado; no tiene interruptor.
+Para comprobarlo: con un teléfono en la red de invitados abre `http://IP-DE-LA-CAJA:8080` — **no debe cargar**.
+
 ## 3. Instalar BarraLAN
 
 1. Copia el `.exe` a la PC y ábrelo. Si aparece "Windows protegió su PC":
