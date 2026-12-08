@@ -4,6 +4,9 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   BellRing,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Info,
   Lock,
   Minus,
   Plus,
@@ -28,7 +31,7 @@ import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/mone
 import { useStore } from "@/lib/store";
 import { useBranding } from "@/lib/branding";
 import { getServerInfo, joinTableRemote, resync } from "@/lib/sync";
-import { confirmDialog, toastSuccess } from "@/lib/swal";
+import { toastSuccess } from "@/lib/swal";
 import { cn } from "@/lib/utils";
 
 export default function ClientCatalogView() {
@@ -72,6 +75,8 @@ export default function ClientCatalogView() {
 
   const [cat, setCat] = useState("all");
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState("");
 
@@ -97,6 +102,21 @@ export default function ClientCatalogView() {
   );
   const confirmedTotal = confirmed.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0);
   const confirmedCount = confirmed.reduce((a, i) => a + i.qty, 0);
+  // Lo mismo pedido en varias rondas se muestra en una sola línea.
+  const billLines = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; qty: number; totalMinor: number; pending: number }>();
+    for (const i of confirmed) {
+      const key = `${i.productId}:${i.unitPriceMinor}`;
+      const line = map.get(key) ?? { key, name: i.name, qty: 0, totalMinor: 0, pending: 0 };
+      line.qty += i.qty;
+      line.totalMinor += i.unitPriceMinor * i.qty;
+      if (i.status === "pending") line.pending += i.qty;
+      map.set(key, line);
+    }
+    return [...map.values()];
+  }, [confirmed]);
+  const BILL_PREVIEW = 4;
+  const visibleBill = showAll ? billLines : billLines.slice(0, BILL_PREVIEW);
 
   if (!mesa || mesa.status !== "open") {
     return (
@@ -139,19 +159,15 @@ export default function ClientCatalogView() {
   const qtyOf = (productId: string) => draft.find((c) => c.productId === productId)?.qty ?? 0;
 
   const doConfirm = async () => {
-    // El panel (Radix) bloquea los toques fuera de él: se cierra antes de preguntar.
-    setSheetOpen(false);
-    const result = await confirmDialog(
-      "¿Confirmar esta ronda?",
-      "Los ítems quedarán bloqueados y se enviarán a barra/cocina. No podrás editarlos después.",
-      "Confirmar ronda",
-    );
-    if (!result.isConfirmed) {
-      setSheetOpen(true);
-      return;
+    if (sending) return;
+    setSending(true);
+    try {
+      await confirmRound(tableId, token);
+      setSheetOpen(false);
+      toastSuccess("Pedido enviado");
+    } finally {
+      setSending(false);
     }
-    await confirmRound(tableId, token);
-    toastSuccess("Ronda enviada");
   };
 
   return (
@@ -223,22 +239,35 @@ export default function ClientCatalogView() {
               <span className="num text-xs text-muted-foreground">{mesa.stationId}</span>
             </div>
             <ul className="mt-3 space-y-2">
-              {confirmed.map((i) => (
-                <li key={i.id} className="flex items-baseline gap-2 text-sm">
-                  <span className="num w-6 shrink-0 text-muted-foreground">{i.qty}×</span>
+              {visibleBill.map((l) => (
+                <li key={l.key} className="flex items-baseline gap-2 text-sm">
+                  <span className="num w-7 shrink-0 text-muted-foreground">{l.qty}×</span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{i.name}</span>
-                    <span className={cn("text-xs", i.status === "served" ? "text-brand" : "text-amber-600")}>
-                      {i.status === "served" ? "✓ servido" : "● en barra"}
+                    <span className="block truncate font-medium">{l.name}</span>
+                    <span className={cn("text-xs", l.pending === 0 ? "text-brand" : "text-amber-600")}>
+                      {l.pending === 0
+                        ? "✓ servido"
+                        : l.pending === l.qty
+                          ? "● en preparación"
+                          : `● ${l.pending} en preparación`}
                     </span>
                   </span>
                   <span className="num shrink-0 text-right">
-                    {formatMinor(i.unitPriceMinor * i.qty)}
-                    {rateMicro && <span className="block text-xs text-muted-foreground">{bs(i.unitPriceMinor * i.qty)}</span>}
+                    {formatMinor(l.totalMinor)}
+                    {rateMicro && <span className="block text-xs text-muted-foreground">{bs(l.totalMinor)}</span>}
                   </span>
                 </li>
               ))}
             </ul>
+            {billLines.length > BILL_PREVIEW && (
+              <button
+                onClick={() => setShowAll((v) => !v)}
+                className="mt-3 flex w-full items-center justify-center gap-1 rounded-lg bg-muted/60 py-2 text-xs font-semibold text-muted-foreground"
+              >
+                {showAll ? "Ver menos" : `Ver la cuenta completa (${billLines.length - BILL_PREVIEW} más)`}
+                <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", showAll && "rotate-180")} />
+              </button>
+            )}
             <div className="rule-dashed mt-3 flex items-baseline justify-between pt-3">
               <span className="text-sm font-semibold">Total</span>
               <span className="num text-right text-xl font-semibold">
@@ -339,15 +368,27 @@ export default function ClientCatalogView() {
       </main>
       <div className="fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent pt-4">
         <div className="mx-auto max-w-3xl px-4 py-3">
+          {authorized && draftCount > 0 && (
+            <p className="mx-auto mb-2 flex w-fit items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 shadow-sm">
+              <Info className="h-3.5 w-3.5" /> Tu pedido todavía no se ha enviado
+            </p>
+          )}
           {authorized ? (
             <button
               onClick={() => setSheetOpen(true)}
               disabled={draftCount === 0}
               className="flex h-14 w-full items-center gap-3 rounded-full bg-primary px-5 text-primary-foreground transition active:scale-[0.99] disabled:bg-muted disabled:text-muted-foreground"
             >
-              <ShoppingBag className="h-5 w-5" />
+              <span className="relative">
+                <ShoppingBag className="h-5 w-5" />
+                {draftCount > 0 && (
+                  <span className="num absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-bold text-white">
+                    {draftCount}
+                  </span>
+                )}
+              </span>
               <span className="flex-1 text-left font-semibold">
-                {draftCount === 0 ? "Elige algo de la carta" : `Ver ronda · ${draftCount} ${draftCount === 1 ? "ítem" : "ítems"}`}
+                {draftCount === 0 ? "Toca + para elegir de la carta" : "Revisar y enviar"}
               </span>
               {draftCount > 0 && (
                 <span className="num text-right font-semibold leading-tight">
@@ -355,6 +396,7 @@ export default function ClientCatalogView() {
                   {rateMicro && <span className="block text-xs font-normal opacity-80">{bs(draftTotal)}</span>}
                 </span>
               )}
+              {draftCount > 0 && <ChevronRight className="h-5 w-5 shrink-0" />}
             </button>
           ) : (
             <div className="flex items-center justify-center gap-2 rounded-full border bg-card py-3 text-sm text-muted-foreground">
@@ -368,7 +410,7 @@ export default function ClientCatalogView() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Tu pedido</DialogTitle>
-            <DialogDescription>Revisa las cantidades antes de enviar la ronda.</DialogDescription>
+            <DialogDescription>Revisa las cantidades. Al enviarlo pasa a la barra y ya no se puede cambiar desde aquí.</DialogDescription>
           </DialogHeader>
           <ul className="max-h-64 space-y-2 overflow-y-auto">
             {draftLines.map((l) => (
@@ -411,11 +453,11 @@ export default function ClientCatalogView() {
             </span>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSheetOpen(false)}>
-              Seguir pidiendo
+            <Button variant="outline" className="h-12" onClick={() => setSheetOpen(false)}>
+              Agregar algo más
             </Button>
-            <Button variant="brand" onClick={doConfirm} disabled={draftCount === 0}>
-              Enviar ronda a la barra
+            <Button variant="brand" className="h-12" onClick={doConfirm} disabled={draftCount === 0 || sending}>
+              {sending ? "Enviando…" : "Enviar pedido"}
             </Button>
           </DialogFooter>
         </DialogContent>
