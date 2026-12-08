@@ -87,6 +87,19 @@ jobs:
           }
           if (-not $ok) { Get-Content "$env:APPDATA\ve.barralan.pos\servidor.log" -ErrorAction SilentlyContinue; exit 1 }
           "needsSetup: $($r.needsSetup)"
+      - name: Desinstalar no deja nada corriendo
+        shell: pwsh
+        run: |
+          $un = Get-ChildItem "$env:ProgramFiles\BarraLAN\uninstall*.exe" | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList '/S' -Wait
+          Start-Sleep 5
+          $left = Get-Process | Where-Object { $_.Path -like "$env:ProgramFiles\BarraLAN\*" }
+          if ($left) { $left | Format-Table Name, Path; exit 1 }
+          try { Invoke-RestMethod http://127.0.0.1:8080/api/health -TimeoutSec 3; "el servidor sigue respondiendo"; exit 1 } catch { "servidor apagado" }
+          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+          if ($run.PSObject.Properties.Name -match 'barralan') { "quedó el arranque automático"; exit 1 }
+          if (Test-Path "$env:ProgramFiles\BarraLAN\node.exe") { "quedaron archivos"; exit 1 }
+          "desinstalación limpia"
       - uses: actions/upload-artifact@v4
         with:
           name: BarraLAN-instalador-windows
