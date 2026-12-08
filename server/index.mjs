@@ -1482,6 +1482,12 @@ function clientIp(req) {
   return peer;
 }
 
+/** La propia PC de caja, sin pasar por el túnel ni por un proxy. */
+function isLocalConsole(req) {
+  const h = req.headers;
+  return LOOPBACK.has(req.socket.remoteAddress ?? "") && !h["cf-connecting-ip"] && !h["x-forwarded-for"] && !h["cf-ray"];
+}
+
 function sendJson(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
@@ -1589,11 +1595,11 @@ async function handleApi(req, res, url) {
       demo: DEMO,
       version: state.version,
       // Con dominio público no se exponen las IP internas del local.
-      urls: PROD ? [] : lanUrls(),
+      urls: PROD && !staff && !isLocalConsole(req) ? [] : lanUrls(),
       staff: Boolean(staff),
       role: staff?.role ?? null,
       name: staff?.name ?? null,
-      needsSetup: !PROD && db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n === 0,
+      needsSetup: (!PROD || isLocalConsole(req)) && db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n === 0,
     });
   }
 
@@ -1621,9 +1627,9 @@ async function handleApi(req, res, url) {
   }
 
   // Primer arranque en la red del local: crea al administrador sin tocar la consola.
-  // En --prod no existe: el primer admin se crea con `node server/staff.mjs`.
+  // En --prod solo desde la propia PC de caja (nunca a través del túnel).
   if (path === "/api/staff/setup" && req.method === "POST") {
-    if (PROD) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
+    if (PROD && !isLocalConsole(req)) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
     if (!loginAllowed(ip)) return sendJson(res, 429, { ok: false, error: "demasiados intentos" });
     const body = await readJson(req, 2_000);
     if (db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n > 0) {
@@ -1718,6 +1724,20 @@ async function handleApi(req, res, url) {
     if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
     const brokenAt = verifyAuditChain();
     return sendJson(res, 200, { ok: brokenAt === null, brokenAt });
+  }
+
+  if (path === "/api/control/shutdown" && req.method === "POST") {
+    const expected = process.env.BARRALAN_CONTROL_TOKEN ?? "";
+    const given = String(req.headers["x-control-token"] ?? "");
+    const valid =
+      expected.length >= 16 &&
+      given.length === expected.length &&
+      timingSafeEqual(Buffer.from(given), Buffer.from(expected)) &&
+      isLocalConsole(req);
+    if (!valid) return sendJson(res, 404, { ok: false, error: "ruta no encontrada" });
+    sendJson(res, 200, { ok: true });
+    setTimeout(shutdown, 50);
+    return;
   }
 
   if (path === "/api/backup" && (req.method === "GET" || req.method === "POST")) {
@@ -2089,3 +2109,16 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+const PARENT = Number(process.env.BARRALAN_PARENT_PID ?? 0);
+if (PARENT > 0) {
+  setInterval(() => {
+    let alive = process.ppid === PARENT;
+    try {
+      if (alive) process.kill(PARENT, 0);
+    } catch {
+      alive = false;
+    }
+    if (!alive) shutdown();
+  }, 2000).unref();
+}

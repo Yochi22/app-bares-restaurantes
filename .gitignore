@@ -9,3 +9,5 @@ data/*.sqlite-shm
 .env
 .DS_Store
 *.log
+src-tauri/binaries/
+data/

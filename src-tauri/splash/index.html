@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>BarraLAN</title>
+<style>
+  html,body{height:100%;margin:0;background:#f6f7f9;font-family:system-ui,sans-serif;color:#0f172a}
+  main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+  .dot{width:14px;height:14px;border-radius:50%;background:#10b981;animation:p 1.2s ease-in-out infinite}
+  @keyframes p{50%{transform:scale(1.6);opacity:.5}}
+  p{margin:0;font-size:14px;color:#64748b}
+  #err{display:none;max-width:420px;text-align:center;color:#b91c1c}
+</style>
+</head>
+<body>
+<main>
+  <div class="dot"></div>
+  <strong>BarraLAN</strong>
+  <p>Arrancando el servidor del local…</p>
+  <p id="err"></p>
+</main>
+</body>
+</html>

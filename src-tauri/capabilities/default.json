@@ -1,7 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities para la ventana principal de Caja",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

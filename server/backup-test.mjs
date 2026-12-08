@@ -14,7 +14,8 @@ const DB = join(TMP, "caja.sqlite");
 const DIR = join(TMP, "respaldos");
 const MIRROR = join(TMP, "usb");
 const KEY = "clave-de-respaldo-de-prueba";
-const env = { ...process.env, BARRALAN_ALLOW_DEMO_PROD: "1", BARRALAN_BACKUP_KEY: KEY, BARRALAN_SECRET_KEY: "llave-del-local" };
+const CONTROL = "control-" + Math.random().toString(36).slice(2) + "0123456789";
+const env = { ...process.env, BARRALAN_CONTROL_TOKEN: CONTROL, BARRALAN_ALLOW_DEMO_PROD: "1", BARRALAN_BACKUP_KEY: KEY, BARRALAN_SECRET_KEY: "llave-del-local" };
 
 rmSync(TMP, { recursive: true, force: true });
 mkdirSync(TMP, { recursive: true });
@@ -44,7 +45,8 @@ async function healthy() {
 async function stop(child) {
   if (child.exitCode !== null) return;
   const done = new Promise((r) => child.once("exit", r));
-  child.kill("SIGTERM");
+  const res = await fetch(BASE + "/api/control/shutdown", { method: "POST", headers: { "x-control-token": CONTROL } }).catch(() => null);
+  if (!res?.ok) child.kill();
   await done;
 }
 
@@ -110,6 +112,17 @@ try {
     assert.equal(raw.subarray(0, 4).toString(), "BLB1");
     assert.equal(raw.includes("SQLite format"), false);
     assert.equal(raw.includes("J-30000000-1"), false);
+  });
+
+  await check("el apagado remoto exige el token y no pasa por el túnel", async () => {
+    const bad = await fetch(BASE + "/api/control/shutdown", { method: "POST", headers: { "x-control-token": "x".repeat(CONTROL.length) } });
+    assert.equal(bad.status, 404);
+    const tunnel = await fetch(BASE + "/api/control/shutdown", {
+      method: "POST",
+      headers: { "x-control-token": CONTROL, "cf-connecting-ip": "203.0.113.5" },
+    });
+    assert.equal(tunnel.status, 404);
+    assert.ok((await fetch(BASE + "/api/health")).ok);
   });
 
   await check("no se restaura con el servidor andando", async () => {

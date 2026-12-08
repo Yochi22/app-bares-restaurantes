@@ -110,10 +110,11 @@ let secondChild = null;
 try {
   const health = await waitHealthy();
 
-  check("/api/health no expone las IP internas del local", () => {
+  const viaTunnel = await fetch(`${BASE}/api/health`, { headers: { "cf-connecting-ip": "198.51.100.7" } }).then((r) => r.json());
+  check("/api/health no expone las IP internas del local a través del túnel", () => {
     assert.equal(health.ok, true);
-    assert.equal(Array.isArray(health.urls), true);
-    assert.equal(health.urls.length, 0);
+    assert.equal(Array.isArray(viaTunnel.urls), true);
+    assert.equal(viaTunnel.urls.length, 0);
   });
 
   // 1. Cabeceras de seguridad en la app.

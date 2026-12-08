@@ -1,0 +1,35 @@
+[Unit]
+Description=BarraLAN POS (servidor del local)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=barralan
+Group=barralan
+WorkingDirectory=/opt/barralan
+EnvironmentFile=-/etc/barralan.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server/index.mjs --prod --host 0.0.0.0 --port 8080 --db /var/lib/barralan/barralan.sqlite --backup-dir /var/lib/barralan/respaldos
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/barralan /media /mnt
+UMask=0077
+LimitNOFILE=8192
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

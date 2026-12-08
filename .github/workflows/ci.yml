@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run web:build
+      - run: npm --workspace web run typecheck
+      - run: npm test
+
+  instalador-linux:
+    needs: pruebas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Instalar como en la PC de caja
+        run: sudo bash deploy/install.sh --admin-name Ana --admin-pin 482915 --backup-mirror /mnt/respaldos-usb --skip-tests
+      - name: Comprobar el servicio
+        run: |
+          systemctl is-active barralan
+          curl -fsS http://127.0.0.1:8080/api/health
+          curl -fsS -X POST -H 'content-type: application/json' \
+            -d '{"name":"Ana","pin":"482915"}' http://127.0.0.1:8080/api/staff/login | grep -q '"ok":true'
+          sudo systemctl restart barralan
+          sleep 3
+          curl -fsS http://127.0.0.1:8080/api/health
+          ls /var/lib/barralan/respaldos /mnt/respaldos-usb
+      - name: Reinstalar no toca la base
+        run: |
+          sudo bash deploy/install.sh --skip-tests
+          curl -fsS -X POST -H 'content-type: application/json' \
+            -d '{"name":"Ana","pin":"482915"}' http://127.0.0.1:8080/api/staff/login | grep -q '"ok":true'
+      - if: failure()
+        run: sudo journalctl -u barralan --no-pager | tail -50
+
+  escritorio-windows:
+    needs: pruebas
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Node embebido
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          Copy-Item (Get-Command node).Source src-tauri/binaries/node-x86_64-pc-windows-msvc.exe
+      - run: npx tauri build
+      - name: Instalar y arrancar
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          "Instalador: $($setup.Name) $([math]::Round($setup.Length / 1MB, 1)) MB"
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:ProgramFiles\BarraLAN\*.exe" | Where-Object Name -notlike 'uninstall*' | Select-Object -First 1
+          Start-Process $exe.FullName
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $r = Invoke-RestMethod http://127.0.0.1:8080/api/health; if ($r.ok) { $ok = $true; break } } catch {}
+            Start-Sleep 1
+          }
+          if (-not $ok) { Get-Content "$env:APPDATA\ve.barralan.pos\servidor.log" -ErrorAction SilentlyContinue; exit 1 }
+          "needsSetup: $($r.needsSetup)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BarraLAN-instalador-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
