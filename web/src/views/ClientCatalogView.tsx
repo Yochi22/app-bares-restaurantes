@@ -24,7 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ProductThumb } from "@/components/ProductThumb";
-import { formatMinor } from "@/lib/money";
+import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
 import { useStore } from "@/lib/store";
 import { useBranding } from "@/lib/branding";
 import { getServerInfo, joinTableRemote, resync } from "@/lib/sync";
@@ -40,6 +40,9 @@ export default function ClientCatalogView() {
   const brandName = useBranding((s) => s.name);
   const products = useStore((s) => s.products);
   const categories = useStore((s) => s.categories);
+  const rate = useStore((s) => s.rate);
+  const rateMicro = rate && rate.bsPerUsdMicro > 0 ? rate.bsPerUsdMicro : null;
+  const bs = (usdMinor: number) => (rateMicro ? formatBs(usdMinorToBsMinor(usdMinor, rateMicro)) : null);
   const mesa = useStore((s) => s.mesas.find((m) => m.id === mesaId || m.stationId === mesaId));
   const viewerTable = useStore((s) => s.viewerTable);
   const tableId = mesa?.id ?? mesaId ?? "";
@@ -229,13 +232,19 @@ export default function ClientCatalogView() {
                       {i.status === "served" ? "✓ servido" : "● en barra"}
                     </span>
                   </span>
-                  <span className="num shrink-0">{formatMinor(i.unitPriceMinor * i.qty)}</span>
+                  <span className="num shrink-0 text-right">
+                    {formatMinor(i.unitPriceMinor * i.qty)}
+                    {rateMicro && <span className="block text-xs text-muted-foreground">{bs(i.unitPriceMinor * i.qty)}</span>}
+                  </span>
                 </li>
               ))}
             </ul>
             <div className="rule-dashed mt-3 flex items-baseline justify-between pt-3">
               <span className="text-sm font-semibold">Total</span>
-              <span className="num text-xl font-semibold">{formatMinor(confirmedTotal)}</span>
+              <span className="num text-right text-xl font-semibold">
+                {formatMinor(confirmedTotal)}
+                {rateMicro && <span className="block text-sm font-normal text-muted-foreground">{bs(confirmedTotal)}</span>}
+              </span>
             </div>
           </section>
         )}
@@ -266,7 +275,10 @@ export default function ClientCatalogView() {
         )}
         <div className="flex items-end justify-between">
           <h2 className="display text-2xl">La carta</h2>
-          <p className="num text-xs text-muted-foreground">{filtered.length} opciones</p>
+          <p className="num text-right text-xs text-muted-foreground">
+            {rateMicro && <span className="block">Tasa del día: Bs. {formatRate(rateMicro)}</span>}
+            {filtered.length} opciones
+          </p>
         </div>
 
         {filtered.length === 0 ? (
@@ -285,7 +297,10 @@ export default function ClientCatalogView() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold leading-tight">{p.name}</p>
                     {p.description && <p className="truncate text-xs text-muted-foreground">{p.description}</p>}
-                    <p className="num mt-1 text-sm font-medium">{formatMinor(p.priceMinor)}</p>
+                    <p className="num mt-1 text-sm font-medium">
+                      {formatMinor(p.priceMinor)}
+                      {rateMicro && <span className="ml-2 text-xs font-normal text-muted-foreground">{bs(p.priceMinor)}</span>}
+                    </p>
                   </div>
                   {!authorized ? null : qty === 0 ? (
                     <Button
@@ -334,7 +349,12 @@ export default function ClientCatalogView() {
               <span className="flex-1 text-left font-semibold">
                 {draftCount === 0 ? "Elige algo de la carta" : `Ver ronda · ${draftCount} ${draftCount === 1 ? "ítem" : "ítems"}`}
               </span>
-              {draftCount > 0 && <span className="num font-semibold">{formatMinor(draftTotal)}</span>}
+              {draftCount > 0 && (
+                <span className="num text-right font-semibold leading-tight">
+                  {formatMinor(draftTotal)}
+                  {rateMicro && <span className="block text-xs font-normal opacity-80">{bs(draftTotal)}</span>}
+                </span>
+              )}
             </button>
           ) : (
             <div className="flex items-center justify-center gap-2 rounded-full border bg-card py-3 text-sm text-muted-foreground">
@@ -376,13 +396,19 @@ export default function ClientCatalogView() {
                     <Plus className="h-3.5 w-3.5" />
                   </Button>
                 </div>
-                <span className="w-16 text-right num text-sm">{formatMinor(l.product.priceMinor * l.qty)}</span>
+                <span className="w-24 text-right num text-sm">
+                  {formatMinor(l.product.priceMinor * l.qty)}
+                  {rateMicro && <span className="block text-xs text-muted-foreground">{bs(l.product.priceMinor * l.qty)}</span>}
+                </span>
               </li>
             ))}
           </ul>
           <div className="flex items-center justify-between border-t pt-3 font-semibold">
             <span>Total</span>
-            <span className="num text-lg">{formatMinor(draftTotal)}</span>
+            <span className="num text-right text-lg">
+              {formatMinor(draftTotal)}
+              {rateMicro && <span className="block text-sm font-normal text-muted-foreground">{bs(draftTotal)}</span>}
+            </span>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setSheetOpen(false)}>
