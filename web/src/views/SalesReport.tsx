@@ -3,18 +3,18 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/DataTable";
 import { formatMinor } from "@/lib/money";
+import { useClosedOrders } from "@/lib/sales";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import type { Order } from "@/lib/types";
 
-type Range = "hoy" | "semana" | "mes" | "año" | "todo";
+type Range = "hoy" | "semana" | "mes" | "año";
 
-const ranges: { id: Range; label: string; days: number | null }[] = [
+const ranges: { id: Range; label: string; days: number }[] = [
   { id: "hoy", label: "Hoy", days: 1 },
   { id: "semana", label: "Semana", days: 7 },
   { id: "mes", label: "Mes", days: 30 },
   { id: "año", label: "Año", days: 365 },
-  { id: "todo", label: "Todo", days: null },
 ];
 
 const methodLabel: Record<string, string> = {
@@ -27,19 +27,10 @@ const methodLabel: Record<string, string> = {
 };
 
 export default function SalesReport() {
-  const orders = useStore((s) => s.orders);
   const mesas = useStore((s) => s.mesas);
   const [range, setRange] = useState<Range>("semana");
 
-  const sales = useMemo(() => {
-    const cfg = ranges.find((x) => x.id === range)!;
-    const days = cfg.days;
-    const now = Date.now();
-    return Object.values(orders)
-      .filter((o): o is Order & { closedAt: number } => o.status === "closed" && o.closedAt != null)
-      .filter((o) => days === null || now - o.closedAt <= days * 24 * 3600 * 1000)
-      .sort((a, b) => b.closedAt - a.closedAt);
-  }, [orders, range]);
+  const sales = useClosedOrders(ranges.find((x) => x.id === range)!.days);
 
   const total = sales.reduce((a, o) => a + o.items.reduce((x, i) => x + i.unitPriceMinor * i.qty, 0), 0);
   const ticketPromedio = sales.length ? Math.round(total / sales.length) : 0;

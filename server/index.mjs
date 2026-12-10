@@ -58,7 +58,9 @@ const TRUST_PROXY = PROD || flag("trust-proxy");
 // Dominio público permitido por CORS (por defecto, solo el mismo origen).
 const PUBLIC_ORIGIN = String(opt("origin", process.env.BARRALAN_ORIGIN ?? "")).replace(/\/+$/, "");
 const DB_PATH = resolve(ROOT, opt("db", process.env.BARRALAN_DB ?? "data/barralan.sqlite"));
-const AUDIT_LIMIT = 1000;
+// La bitácora completa vive en audit_log; el estado solo lleva lo reciente
+// porque viaja a cada pantalla del personal en cada cambio.
+const AUDIT_LIMIT = 100;
 
 // ─── Base de datos ──────────────────────────────────────────────────────────
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -243,7 +245,45 @@ function loadState() {
   }
 }
 
+// Cuentas cobradas: en el estado en vivo solo quedan las últimas (la caja las
+// reimprime y las ve en "recientes"); el resto va a orders_archive. El estado
+// se reescribe y se empuja a cada pantalla en cada clic, así no crece.
+const LIVE_CLOSED = 15;
+db.exec(`CREATE TABLE IF NOT EXISTS orders_archive (
+  id TEXT PRIMARY KEY, table_id TEXT, closed_at INTEGER NOT NULL, json TEXT NOT NULL
+)`);
+db.exec("CREATE INDEX IF NOT EXISTS orders_archive_closed ON orders_archive (closed_at)");
+
+function archiveClosed(s) {
+  const closed = Object.entries(s.orders)
+    .filter(([, o]) => o.status === "closed" && !["pending", "error"].includes(o.document?.fiscalStatus))
+    .sort(([, a], [, b]) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
+  if (closed.length <= LIVE_CLOSED) return;
+  const insert = db.prepare("INSERT OR REPLACE INTO orders_archive (id, table_id, closed_at, json) VALUES (?, ?, ?, ?)");
+  for (const [key, order] of closed.slice(LIVE_CLOSED)) {
+    insert.run(order.id, order.tableId ?? null, order.closedAt ?? 0, JSON.stringify(order));
+    delete s.orders[key];
+  }
+}
+
+/** Cuentas cobradas desde `fromAt` (en vivo + histórico), sin repetir. */
+function closedOrdersSince(s, fromAt) {
+  const byId = new Map();
+  for (const row of db.prepare("SELECT json FROM orders_archive WHERE closed_at > ? ORDER BY closed_at").iterate(fromAt ?? 0)) {
+    const order = JSON.parse(row.json);
+    byId.set(order.id, order);
+  }
+  for (const o of Object.values(s.orders)) if (o.status === "closed" && (o.closedAt ?? 0) > (fromAt ?? 0)) byId.set(o.id, o);
+  return [...byId.values()];
+}
+
+function shiftReportOf(s, fromAt, toAt) {
+  const orders = Object.fromEntries(closedOrdersSince(s, fromAt).map((o) => [o.id, o]));
+  return shiftReport({ ...s, orders }, fromAt, toAt);
+}
+
 function persist(s) {
+  archiveClosed(s);
   db.prepare(
     `INSERT INTO app_state (id, version, json, updated_at) VALUES (1, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET version = excluded.version, json = excluded.json, updated_at = excluded.updated_at`,
@@ -477,12 +517,6 @@ function flushZ() {
 }
 
 // ─── Mantenimiento del estado ───────────────────────────────────────────────
-// Ventas cerradas de más de 62 días salen del estado en vivo a una tabla de
-// histórico: el JSON que se reescribe y se empuja en cada clic no crece sin fin.
-const ARCHIVE_AFTER = 62 * DAY;
-db.exec(`CREATE TABLE IF NOT EXISTS orders_archive (
-  id TEXT PRIMARY KEY, table_id TEXT, closed_at INTEGER NOT NULL, json TEXT NOT NULL
-)`);
 
 function maintainState(s) {
   let changed = false;
@@ -495,15 +529,6 @@ function maintainState(s) {
       } catch {
         delete product.imageUrl;
       }
-      changed = true;
-    }
-  }
-  const cutoff = now() - ARCHIVE_AFTER;
-  const archive = db.prepare("INSERT OR IGNORE INTO orders_archive (id, table_id, closed_at, json) VALUES (?, ?, ?, ?)");
-  for (const [key, order] of Object.entries(s.orders)) {
-    if (order.status === "closed" && order.closedAt && order.closedAt < cutoff) {
-      archive.run(order.id, order.tableId ?? null, order.closedAt, JSON.stringify(order));
-      delete s.orders[key];
       changed = true;
     }
   }
@@ -908,7 +933,12 @@ const handlers = {
   },
 
   "order.reprint": (s, p) => {
-    const order = Object.values(s.orders).find((o) => o.id === String(p.orderId ?? ""));
+    const id = String(p.orderId ?? "");
+    let order = Object.values(s.orders).find((o) => o.id === id);
+    if (!order) {
+      const row = db.prepare("SELECT json FROM orders_archive WHERE id = ?").get(id);
+      order = row ? JSON.parse(row.json) : null;
+    }
     if (!order?.document) throw new Error("documento no encontrado");
     queuePrint("receipt", receiptTicket({ ...order.document, cashier: `${order.document.cashier} (copia)` }, s.settings.business));
   },
@@ -938,7 +968,7 @@ const handlers = {
 
   "shift.close": (s, p, actor) => {
     const toAt = now();
-    const report = shiftReport(s, s.lastZAt, toAt);
+    const report = shiftReportOf(s, s.lastZAt, toAt);
     if (report.tickets === 0 && !p.force) throw new Error("no hay ventas desde el último corte Z");
     s.counters.z = (s.counters.z ?? 0) + 1;
     const z = {
@@ -956,7 +986,7 @@ const handlers = {
   },
 
   "shift.print_x": (s, p, actor) => {
-    queuePrint("receipt", shiftTicket({ ...shiftReport(s, s.lastZAt, now()), by: actor, arqueo: null }, s.settings.business));
+    queuePrint("receipt", shiftTicket({ ...shiftReportOf(s, s.lastZAt, now()), by: actor, arqueo: null }, s.settings.business));
   },
 
   "call.create": (s, p) => {
@@ -1362,7 +1392,19 @@ function runCommand(type, payload, actor, staff, eventId = null) {
 // ─── SSE: push en vivo a todos los dispositivos ─────────────────────────────
 const clients = new Map(); // res → { staff, staffName, tableId, at, ip }
 
+// En hora pico llegan decenas de cambios por segundo: se agrupan y cada
+// pantalla recibe a lo sumo ~6 actualizaciones por segundo, siempre la última.
+const BROADCAST_EVERY = 150;
+let broadcastTimer = null;
 function broadcast() {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null;
+    broadcastNow();
+  }, BROADCAST_EVERY);
+}
+
+function broadcastNow() {
   const staffJson = JSON.stringify(staffView(state));
   const publicJson = JSON.stringify(publicView(state));
   const byTable = new Map(); // mesa → JSON ya serializado (se calcula una vez)
@@ -1774,9 +1816,16 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (path === "/api/sales" && req.method === "GET") {
+    if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
+    const days = Math.max(1, Math.min(400, Number(url.searchParams.get("days")) || 30));
+    const orders = closedOrdersSince(state, now() - days * DAY).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
+    return sendJson(res, 200, { ok: true, days, orders });
+  }
+
   if (path === "/api/shift/x" && req.method === "GET") {
     if (!staff || rank(staff.role) < rank("cashier")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.cashier });
-    const report = shiftReport(state, state.lastZAt, now());
+    const report = shiftReportOf(state, state.lastZAt, now());
     return sendJson(res, 200, { ok: true, report, nextZ: String((state.counters.z ?? 0) + 1).padStart(6, "0") });
   }
 

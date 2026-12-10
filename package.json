@@ -22,6 +22,7 @@
     "tauri:build": "tauri build",
     "check": "npm --workspace web run lint && cargo check --manifest-path src-tauri/Cargo.toml",
     "test:pentest": "node server/pentest.mjs",
+    "test:load": "node server/load-test.mjs",
     "staff": "node server/staff.mjs"
   },
   "workspaces": [

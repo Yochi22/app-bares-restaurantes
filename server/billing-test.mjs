@@ -343,6 +343,23 @@ try {
     assert.match(content, /^199\r$/m);
   });
 
+  await check("las cuentas viejas salen del estado en vivo pero el corte las cuenta", async () => {
+    const off = await cmd("settings.update", { settings: { fiscal: { enabled: false } } }, admin);
+    assert.equal(off.json.ok, true, off.json.error);
+    const before = (await call("GET", "/api/shift/x", null, cash)).json.report.tickets;
+    for (let i = 0; i < 18; i++) {
+      const r = await sale("m-barra", "p-polar", (g) => [{ method: "zelle", amountMinor: g, reference: `ZL-A${i}` }], cash, waiter);
+      assert.equal(r.res.json.ok, true, r.res.json.error);
+    }
+    const live = Object.values((await state(cash)).orders).filter((o) => o.status === "closed" && o.document?.fiscalStatus === "n/a");
+    assert.ok(live.length <= 15, `en vivo: ${live.length}`);
+    const x = await call("GET", "/api/shift/x", null, cash);
+    assert.equal(x.json.report.tickets, before + 18);
+    const sales = await call("GET", "/api/sales?days=1", null, admin);
+    assert.ok(sales.json.orders.filter((o) => o.tableId === "m-barra").length >= 18);
+    assert.equal((await call("GET", "/api/sales?days=1", null, cash)).status, 403);
+  });
+
   await check("la bitácora sigue íntegra tras todo lo anterior", async () => {
     const h = await call("GET", "/api/audit/verify", null, admin);
     assert.equal(h.json.ok, true);

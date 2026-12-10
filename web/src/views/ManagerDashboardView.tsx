@@ -21,6 +21,7 @@ import { TeamCard } from "@/components/TeamCard";
 import { Badge } from "@/components/ui/badge";
 import { formatMinor } from "@/lib/money";
 import { useAlertNotifications } from "@/lib/notify";
+import { useClosedOrders } from "@/lib/sales";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import type { Mesa, Order, OrderItem } from "@/lib/types";
@@ -43,6 +44,7 @@ export default function ManagerDashboardView() {
   const mesas = useStore((s) => s.mesas);
   const products = useStore((s) => s.products);
   const session = useStore((s) => s.session);
+  const history = useClosedOrders(14);
 
   // Gerencia también recibe el aviso: la mesa no se queda esperando.
   useAlertNotifications();
@@ -51,7 +53,7 @@ export default function ManagerDashboardView() {
 
   const data = useMemo(() => {
     const all = Object.values(orders);
-    const closed = all.filter((o): o is Order & { closedAt: number } => o.status === "closed" && o.closedAt != null);
+    const closed = history;
     const last7 = closed.filter((o) => now - o.closedAt <= 7 * DAY);
     const prev7 = closed.filter((o) => now - o.closedAt > 7 * DAY && now - o.closedAt <= 14 * DAY);
     const open = all.filter((o) => o.status === "open");
@@ -75,7 +77,7 @@ export default function ManagerDashboardView() {
       agotados: products.filter((p) => p.available === false).length,
       inactivos: products.filter((p) => p.active === false).length,
     };
-  }, [orders, products, now]);
+  }, [orders, history, products, now]);
 
   const rev7 = sum(data.last7);
   const revPrev = sum(data.prev7);
