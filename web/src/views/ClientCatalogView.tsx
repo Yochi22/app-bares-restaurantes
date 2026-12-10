@@ -29,7 +29,7 @@ import {
 import { ProductThumb } from "@/components/ProductThumb";
 import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
 import { useStore } from "@/lib/store";
-import { useBranding } from "@/lib/branding";
+import { useBusinessName } from "@/lib/branding";
 import { getServerInfo, joinTableRemote, resync } from "@/lib/sync";
 import { toastSuccess } from "@/lib/swal";
 import { cn } from "@/lib/utils";
@@ -40,7 +40,7 @@ export default function ClientCatalogView() {
   const [params] = useSearchParams();
   const tokenParam = params.get("k") ?? "";
 
-  const brandName = useBranding((s) => s.name);
+  const brandName = useBusinessName();
   const products = useStore((s) => s.products);
   const categories = useStore((s) => s.categories);
   const rate = useStore((s) => s.rate);

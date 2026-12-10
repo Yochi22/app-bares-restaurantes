@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Delete, Loader2 } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { getServerInfo, hasServer, onSyncChange, setupFirstAdmin, staffLogin } from "@/lib/sync";
-import { useBranding } from "@/lib/branding";
+import { useBusinessName } from "@/lib/branding";
 import type { Role } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -38,7 +38,7 @@ export default function LoginView() {
   const navigate = useNavigate();
   const session = useStore((s) => s.session);
   const localLogin = useStore((s) => s.login);
-  const brand = useBranding();
+  const brandName = useBusinessName("BarraLAN");
   const [server, setServer] = useState(getServerInfo());
   const [name, setName] = useState(savedName);
   const [pin, setPin] = useState("");
@@ -118,7 +118,7 @@ export default function LoginView() {
       navigate(HOME_BY_ROLE[role]);
     };
     return (
-      <Shell brand={brand.name}>
+      <Shell brand={brandName}>
         <p className="eyebrow text-amber-300/80">Sin servidor · modo vitrina</p>
         <h1 className="display mt-2 text-3xl text-white">¿Quién abre hoy?</h1>
         <p className="mt-2 text-sm text-white/60">
@@ -142,7 +142,7 @@ export default function LoginView() {
   const title = setup ? (pin2 === null ? "Crea tu PIN de administrador" : "Repite el PIN") : "Tu PIN";
 
   return (
-    <Shell brand={brand.name}>
+    <Shell brand={brandName}>
       {setup && (
         <p className="eyebrow mb-3 text-brand">Primer arranque · serás el administrador</p>
       )}

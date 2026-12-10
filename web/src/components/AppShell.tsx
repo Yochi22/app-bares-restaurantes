@@ -138,10 +138,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <span>Ajustes</span>
                   </NavLink>
                 )}
-                <NavLink to="/setup" onClick={close} className={({ isActive }) => navClass(isActive)}>
-                  <BookOpen className="h-[18px] w-[18px]" />
-                  <span>Guía de inicio</span>
-                </NavLink>
                 <button
                   onClick={() => {
                     logout();

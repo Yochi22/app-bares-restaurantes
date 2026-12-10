@@ -6,7 +6,6 @@ import LoginView from "./views/LoginView";
 
 const CashierPosView = lazy(() => import("./views/CashierPosView"));
 const CatalogView = lazy(() => import("./views/CatalogView"));
-const OnboardingView = lazy(() => import("./views/OnboardingView"));
 const ManagerDashboardView = lazy(() => import("./views/ManagerDashboardView"));
 const SalesView = lazy(() => import("./views/SalesView"));
 const SettingsView = lazy(() => import("./views/SettingsView"));
@@ -37,7 +36,6 @@ export default function App() {
         <Route path="/admin/ventas" element={<Staff min="manager"><SalesView /></Staff>} />
         <Route path="/admin/qrs" element={<Staff min="manager"><TablesQrView /></Staff>} />
         <Route path="/m/:mesaId" element={<ClientCatalogView />} />
-        <Route path="/setup" element={<Suspense fallback={null}><OnboardingView /></Suspense>} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     </BrowserRouter>

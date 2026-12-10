@@ -4,7 +4,7 @@ import { Printer, Store } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useBranding } from "@/lib/branding";
+import { useBusinessName } from "@/lib/branding";
 import { getServerInfo, onSyncChange } from "@/lib/sync";
 import { useStore } from "@/lib/store";
 
@@ -20,7 +20,7 @@ function defaultBaseUrl() {
 
 export default function TablesQrView() {
   const mesas = useStore((s) => s.mesas);
-  const brandName = useBranding((s) => s.name);
+  const brandName = useBusinessName();
   const [baseUrl, setBaseUrl] = useState(defaultBaseUrl);
   const [draftUrl, setDraftUrl] = useState(baseUrl);
   const [codes, setCodes] = useState<Record<string, string>>({});
