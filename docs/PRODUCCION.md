@@ -35,7 +35,7 @@ mismo icono). Ahí está `config.json`:
 ```json
 {
   "port": 8080,
-  "backupEvery": 60,
+  "backupDays": 3,
   "backupMirror": "E:\\respaldos-barralan",
   "backupKey": "una frase larga que anotas en papel",
   "fiscalSpool": "",
@@ -94,8 +94,11 @@ por minuto por IP) y dejar el WAF administrado activo.
 
 ## 5. Respaldos
 
-- Cada hora (solo si hubo cambios) y al apagar el servidor. Se cambia con `"backupEvery"` en
-  `config.json` (minutos; `0` = solo al apagar) o `BARRALAN_BACKUP_EVERY` en Linux.
+- Cada 3 días. Se cuenta desde el último respaldo, aunque la PC se apague todas las noches:
+  si al encender o al apagar ya pasaron 3 días, se hace uno. Se cambia con `"backupDays"` en
+  `config.json` (`1` = diario, `0` = nunca automático) o `BARRALAN_BACKUP_EVERY` (minutos) en Linux.
+- Con 3 días, si el disco de la caja se daña se pueden perder hasta 3 días de ventas. Antes de algo
+  riesgoso (mudanza, formateo, actualización de Windows) haz uno a mano: **Ajustes → Respaldos → Respaldar ahora**.
 - Cada respaldo pesa poco (comprimido): un local con meses de ventas ocupa unos pocos MB.
 - Se guardan las últimas 24 horas completas y uno por día durante 30 días.
 - Con `backupKey` / `--backup-key` van cifrados (AES-256-GCM). Sin esa frase no se pueden

@@ -50,7 +50,7 @@ Para comprobarlo: con un teléfono en la red de invitados abre `http://IP-DE-LA-
    ```json
    {
      "port": 8080,
-     "backupEvery": 60,
+     "backupDays": 3,
      "backupMirror": "C:\\Users\\USUARIO\\OneDrive\\respaldos-barralan",
      "backupKey": "frase larga para este local",
      "fiscalSpool": "",

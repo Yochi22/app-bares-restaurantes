@@ -1,7 +1,7 @@
 // Respaldo y restauración de punta a punta con el servidor real.
 // Uso: node server/backup-test.mjs
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -133,9 +133,9 @@ try {
   const countBefore = readdirSync(DIR).filter((f) => f.endsWith(".enc")).length;
   await stop(child);
 
-  await check("al apagar se hace un último respaldo", async () => {
+  await check("al apagar no repite el respaldo si todavía no toca", async () => {
     const files = readdirSync(DIR).filter((f) => f.endsWith(".enc"));
-    assert.equal(files.length, countBefore + 1);
+    assert.equal(files.length, countBefore);
   });
 
   // Se pierde el PC de caja: solo queda la copia de la unidad externa.
@@ -210,6 +210,21 @@ try {
     const r = await cmd("order.pay", { tableId: "m-04", payments: [{ method: "zelle", amountMinor: 10_000 }] }, c);
     assert.equal(r.json.ok, true, r.json.error);
     assert.equal(r.json.state.orders["m-04"].document.number, "00000002");
+  });
+
+  const backups = () => readdirSync(DIR).filter((f) => f.endsWith(".enc"));
+  await stop(child);
+  await check("sin respaldos previos, al apagar se hace uno", async () => {
+    assert.equal(backups().length, 1);
+  });
+
+  const viejo = new Date(Date.now() - 4 * 24 * 3600e3);
+  utimesSync(join(DIR, backups()[0]), viejo, viejo);
+  child = start();
+  await healthy();
+  await stop(child);
+  await check("si el último respaldo ya es viejo, al apagar se hace otro", async () => {
+    assert.equal(backups().length, 2);
   });
 
   console.log(pass.map((p) => `✔ ${p}`).join("\n"));

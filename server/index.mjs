@@ -2027,7 +2027,9 @@ setInterval(runMaintenance, 3600_000).unref();
 
 const BACKUP_DIR = resolve(ROOT, opt("backup-dir", process.env.BARRALAN_BACKUP_DIR ?? join(dirname(DB_PATH), "backups")));
 const BACKUP_MIRROR = opt("backup-mirror", process.env.BARRALAN_BACKUP_MIRROR ?? "");
-const BACKUP_MINUTES = Number(opt("backup-every", process.env.BARRALAN_BACKUP_EVERY ?? (DEMO ? 0 : 60)));
+// Por defecto cada 3 días. Se cuenta desde el último archivo, así que
+// apagar la PC todas las noches no reinicia la cuenta.
+const BACKUP_MINUTES = Number(opt("backup-every", process.env.BARRALAN_BACKUP_EVERY ?? (DEMO ? 0 : 3 * 24 * 60)));
 let backupLast = null;
 let backupVersion = -1;
 
@@ -2045,9 +2047,17 @@ function runBackup(force = false) {
   }
   return backupLast;
 }
+function backupDue() {
+  const latest = listBackups(BACKUP_DIR)[0];
+  if (!latest) return true;
+  return Date.now() - statSync(latest.file).mtimeMs >= BACKUP_MINUTES * 60_000;
+}
+function backupIfDue() {
+  if (BACKUP_MINUTES > 0 && backupDue()) runBackup();
+}
 if (BACKUP_MINUTES > 0) {
-  setTimeout(() => runBackup(), 30_000).unref();
-  setInterval(() => runBackup(), BACKUP_MINUTES * 60_000).unref();
+  setTimeout(backupIfDue, 30_000).unref();
+  setInterval(backupIfDue, Math.min(BACKUP_MINUTES, 60) * 60_000).unref();
 }
 
 const brokenAt = verifyAuditChain();
@@ -2119,7 +2129,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   console.log("\nCerrando servidor…");
-  if (BACKUP_MINUTES > 0) runBackup();
+  backupIfDue();
   try {
     db.close();
   } catch {

@@ -64,7 +64,7 @@ fn read_config(dir: &Path) -> Config {
     if !path.exists() {
         let sample = serde_json::json!({
             "port": 8080,
-            "backupEvery": 60,
+            "backupDays": 3,
             "backupMirror": "",
             "backupKey": "",
             "fiscalSpool": "",
@@ -86,12 +86,24 @@ fn read_config(dir: &Path) -> Config {
     };
     Config {
         port: v.get("port").and_then(|p| p.as_u64()).map(|p| p as u16).unwrap_or(8080),
-        backup_every: v.get("backupEvery").and_then(|p| p.as_u64()).unwrap_or(60),
+        backup_every: backup_minutes(&v),
         backup_mirror: text("backupMirror"),
         backup_key: text("backupKey"),
         fiscal_spool: text("fiscalSpool"),
         fiscal_cmd: text("fiscalCmd"),
         origin: text("origin"),
+    }
+}
+
+// "backupDays" manda. Las instalaciones viejas traen "backupEvery": 60 (el
+// valor de antes); solo se respeta si alguien lo cambió a mano.
+fn backup_minutes(v: &serde_json::Value) -> u64 {
+    if let Some(days) = v.get("backupDays").and_then(|d| d.as_f64()) {
+        return (days.max(0.0) * 1440.0).round() as u64;
+    }
+    match v.get("backupEvery").and_then(|m| m.as_u64()) {
+        Some(60) | None => 3 * 1440,
+        Some(m) => m,
     }
 }
 

@@ -68,7 +68,7 @@ function BackupCard() {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <div className="flex flex-wrap gap-2 text-[11px]">
-          <span className="rounded-full bg-slate-100 px-2 py-0.5">{info.every ? `cada ${info.every} min` : "automático apagado"}</span>
+          <span className="rounded-full bg-slate-100 px-2 py-0.5">{info.every ? `cada ${everyText(info.every)}` : "automático apagado"}</span>
           <span className={cn("rounded-full px-2 py-0.5", info.mirror ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}>
             {info.mirror ? "copia en segunda unidad" : "sin segunda unidad"}
           </span>
@@ -399,4 +399,10 @@ export default function SettingsView() {
       </div>
     </AppShell>
   );
+}
+
+function everyText(minutes: number) {
+  if (minutes % 1440 === 0) return minutes === 1440 ? "día" : `${minutes / 1440} días`;
+  if (minutes % 60 === 0) return minutes === 60 ? "hora" : `${minutes / 60} horas`;
+  return `${minutes} min`;
 }
