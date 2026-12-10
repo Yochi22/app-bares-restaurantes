@@ -136,6 +136,6 @@ Con el local ya funcionando, desde un celular con datos móviles:
 ## 7. Riesgos que siguen ahí
 
 - Si roban la PC, se llevan la base. Usa cifrado de disco (BitLocker / LUKS).
-- El PIN de 4 dígitos es cómodo pero corto: para gerencia y admin usa 6 u 8.
+- Meseros y caja usan PIN de 4 a 8 dígitos; gerencia y administración, de 6 a 8 (la app no acepta menos). No se aceptan PIN repetidos (111111) ni consecutivos (123456).
 - Sin UPS, un apagón en medio de un cobro puede dejar la impresora a medias. La venta queda
   guardada; el ticket se reimprime desde Caja → Últimos cobros.

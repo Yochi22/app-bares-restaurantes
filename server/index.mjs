@@ -1133,11 +1133,23 @@ function checkPin(pin, stored) {
 // Para nombres que no existen se gasta el mismo tiempo (no revela quién existe).
 const DUMMY_HASH = hashPin("000000");
 
-function createStaffUser(name, role, pin) {
+// Gerencia y administración abren caja, precios y cierres: PIN más largo.
+function checkNewPin(role, pin) {
+  const value = String(pin ?? "");
+  const min = role === "manager" || role === "admin" ? 6 : 4;
+  if (!new RegExp(`^\\d{${min},8}$`).test(value)) throw new Error(`el PIN debe tener de ${min} a 8 dígitos`);
+  if (/^(\d)\1+$/.test(value) || "0123456789".includes(value) || "9876543210".includes(value)) {
+    throw new Error("PIN demasiado obvio (repetido o consecutivo)");
+  }
+}
+
+function createStaffUser(name, role, pin, { seed = false } = {}) {
   const clean = String(name ?? "").trim().slice(0, 40);
   if (clean.length < 2) throw new Error("nombre inválido");
   if (!ROLE_RANK[role]) throw new Error("rol inválido");
-  if (!PIN_RE.test(String(pin))) throw new Error("el PIN debe tener de 4 a 8 dígitos");
+  if (seed) {
+    if (!PIN_RE.test(String(pin))) throw new Error("el PIN debe tener de 4 a 8 dígitos");
+  } else checkNewPin(role, pin);
   if (db.prepare("SELECT 1 FROM staff_users WHERE name = ?").get(clean)) throw new Error("ya existe alguien con ese nombre");
   const id = uid("usr");
   db.prepare("INSERT INTO staff_users (id, name, role, pin_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(
@@ -1164,7 +1176,7 @@ if (DEMO && db.prepare("SELECT COUNT(*) AS n FROM staff_users").get().n === 0) {
     ["Caja", "cashier", "2222"],
     ["Mesero", "waiter", "3333"],
   ]) {
-    createStaffUser(name, role, pin);
+    createStaffUser(name, role, pin, { seed: true });
   }
 }
 
@@ -1519,7 +1531,9 @@ function clientIp(req) {
     const cf = req.headers["cf-connecting-ip"];
     if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
     const xff = req.headers["x-forwarded-for"];
-    if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim().slice(0, 64);
+    // El proxy local (Tailscale, cloudflared) AÑADE la IP real al final; lo que
+    // venga antes lo escribió el cliente y no sirve para limitar intentos.
+    if (typeof xff === "string" && xff.trim()) return xff.split(",").at(-1).trim().slice(0, 64);
   }
   return peer;
 }
@@ -1959,7 +1973,7 @@ function manageStaff(actor, body) {
   const next = structuredClone(state);
   pendingAudit = [];
   if (action === "pin") {
-    if (!PIN_RE.test(String(body.pin ?? ""))) throw new Error("el PIN debe tener de 4 a 8 dígitos");
+    checkNewPin(user.role, body.pin);
     db.prepare("UPDATE staff_users SET pin_hash = ?, failed = 0, locked_until = 0 WHERE id = ?").run(hashPin(body.pin), user.id);
     audit(next, `personal.cambiar_pin (${user.name})`, actor.name, "staff");
   } else if (action === "active") {

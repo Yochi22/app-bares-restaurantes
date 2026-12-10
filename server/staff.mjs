@@ -39,8 +39,9 @@ const hashPin = (pin) => {
   const salt = randomBytes(16);
   return `scrypt$${salt.toString("hex")}$${scryptSync(String(pin), salt, 32).toString("hex")}`;
 };
-const needPin = (pin) => {
-  if (!/^\d{4,8}$/.test(String(pin ?? ""))) fail("El PIN debe tener de 4 a 8 dígitos (--pin 482915).");
+const needPin = (pin, role) => {
+  const min = role === "manager" || role === "admin" ? 6 : 4;
+  if (!new RegExp(`^\\d{${min},8}$`).test(String(pin ?? ""))) fail(`El PIN debe tener de ${min} a 8 dígitos (--pin 482915).`);
   if (/^(\d)\1+$/.test(pin) || "0123456789".includes(pin) || "9876543210".includes(pin)) {
     fail("PIN demasiado obvio (repetido o consecutivo). Elige otro.");
   }
@@ -69,7 +70,7 @@ switch (cmd) {
     const role = opt("role");
     if (name.length < 2) fail("Falta --name (mínimo 2 letras).");
     if (!ROLES.includes(role)) fail(`--role debe ser uno de: ${ROLES.join(", ")}`);
-    const pin = needPin(opt("pin"));
+    const pin = needPin(opt("pin"), role);
     if (db.prepare("SELECT 1 FROM staff_users WHERE name = ?").get(name)) fail(`Ya existe "${name}".`);
     db.prepare("INSERT INTO staff_users (id, name, role, pin_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(
       `usr-${randomUUID().slice(0, 8)}`,
@@ -83,7 +84,7 @@ switch (cmd) {
   }
   case "pin": {
     const user = byName(opt("name"));
-    const pin = needPin(opt("pin"));
+    const pin = needPin(opt("pin"), user.role);
     db.prepare("UPDATE staff_users SET pin_hash = ?, failed = 0, locked_until = 0 WHERE id = ?").run(hashPin(pin), user.id);
     closeSessions(user.name);
     console.log(`✔ PIN de ${user.name} cambiado; sus sesiones abiertas se cerraron.`);

@@ -71,7 +71,7 @@ export function TeamCard() {
       title: `Nuevo PIN para ${u.name}`,
       input: "password",
       inputAttributes: { inputmode: "numeric", maxlength: "8", autocomplete: "new-password" },
-      inputValidator: (v) => (/^\d{4,8}$/.test(v ?? "") ? undefined : "De 4 a 8 dígitos"),
+      inputValidator: (v) => (/^\d{4,8}$/.test(v ?? "") ? undefined : "De 4 a 8 dígitos (gerencia y administración: 6 a 8)"),
       showCancelButton: true,
       confirmButtonText: "Guardar",
       cancelButtonText: "Cancelar",

@@ -123,7 +123,7 @@ export default function LoginView() {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
       if (/^\d$/.test(e.key)) press(e.key);
       else if (e.key === "Backspace") press("del");
-      else if (e.key === "Enter" && pin.length >= 4) void submit(pin);
+      else if (e.key === "Enter" && pin.length >= (setup ? 6 : 4)) void submit(pin);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -199,7 +199,7 @@ export default function LoginView() {
         <span className="sr-only">{pin.length} dígitos</span>
       </div>
       <p className={cn("min-h-5 text-sm", error ? "text-rose-300" : "text-white/40")}>
-        {error || (setup ? "De 4 a 8 dígitos. No uses 1234 ni tu cumpleaños." : "Pídeselo a gerencia si no lo tienes.")}
+        {error || (setup ? "De 6 a 8 dígitos. No uses 123456 ni tu cumpleaños." : "Pídeselo a gerencia si no lo tienes.")}
       </p>
 
       <div className="mt-5 grid grid-cols-3 gap-2">
@@ -207,7 +207,7 @@ export default function LoginView() {
           k === "" ? (
             <button
               key={i}
-              disabled={pin.length < 4 || busy}
+              disabled={pin.length < (setup ? 6 : 4) || busy}
               onClick={() => void submit(pin)}
               className="h-16 rounded-lg bg-brand text-base font-bold text-white transition active:scale-95 disabled:bg-white/5 disabled:text-white/25"
             >
