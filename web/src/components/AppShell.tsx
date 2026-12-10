@@ -16,6 +16,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { useBusinessName } from "@/lib/branding";
 import { useStore } from "@/lib/store";
 import { SoundToggle } from "@/components/SoundToggle";
 import { ROLE_LABEL } from "@/lib/labels";
@@ -43,6 +44,7 @@ function navClass(isActive: boolean) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const session = useStore((s) => s.session);
+  const businessName = useBusinessName("BarraLAN");
   const logout = useStore((s) => s.logout);
   const rate = useStore((s) => s.rate);
   const navigate = useNavigate();
@@ -73,7 +75,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Store className="h-4 w-4" />
           </div>
-          <span className="font-semibold">BarraLAN</span>
+          <span className="truncate font-semibold">{businessName}</span>
         </div>
         <button onClick={() => setOpen(true)} className="rounded-lg border p-2" aria-label="Abrir menú">
           <Menu className="h-5 w-5" />
@@ -96,8 +98,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
                 <span className="live-dot" />
               </div>
-              <div className="leading-tight">
-                <p className="text-[15px] font-bold tracking-tight">BarraLAN</p>
+              <div className="min-w-0 leading-tight">
+                <p className="truncate text-[15px] font-bold tracking-tight">{businessName}</p>
                 <p className="text-[11px] text-muted-foreground">Panel del local</p>
               </div>
             </Link>

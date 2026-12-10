@@ -30,7 +30,7 @@ function expectedFor(report: ShiftReport, method: string) {
 function ReportBody({ report }: { report: ShiftReport }) {
   return (
     <div className="space-y-3 text-sm">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           ["Tickets", String(report.tickets)],
           ["Ventas", formatMinor(report.grossMinor)],
@@ -189,7 +189,7 @@ export default function ShiftView() {
                     const value = counted[m] ?? "";
                     const diff = value ? toMinor(value) - expected : null;
                     return (
-                      <div key={m} className="grid grid-cols-[1fr_auto] items-center gap-3 p-3 sm:grid-cols-[1fr_140px_150px_110px]">
+                      <div key={m} className="grid grid-cols-[1fr_auto] items-center gap-3 p-3 lg:grid-cols-[1fr_140px_150px_110px]">
                         <div>
                           <p className="text-sm font-medium">{PAY_METHOD_LABEL[m as PayMethod] ?? m}</p>
                           <p className="text-[11px] text-muted-foreground">{report.byMethod[m].count} pago(s)</p>

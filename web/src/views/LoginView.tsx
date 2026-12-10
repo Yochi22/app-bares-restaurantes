@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Delete, Loader2 } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { getServerInfo, hasServer, onSyncChange, setupFirstAdmin, staffLogin } from "@/lib/sync";
@@ -16,6 +16,23 @@ export const HOME_BY_ROLE: Record<string, string> = {
   manager: "/admin",
   admin: "/admin",
 };
+
+const RANK: Record<string, number> = { waiter: 1, cashier: 2, manager: 3, admin: 4 };
+
+/** Rol mínimo de cada sección (igual que las rutas de App.tsx). */
+function minRoleFor(path: string): string | null {
+  if (path.startsWith("/admin")) return "manager";
+  if (path.startsWith("/caja")) return "cashier";
+  if (path.startsWith("/mesero")) return "waiter";
+  return null;
+}
+
+/** Al recargar una página se vuelve a ella, si el rol alcanza; si no, a su inicio. */
+function destination(role: string, from: string | undefined): string {
+  const need = from ? minRoleFor(from) : null;
+  if (from && need && (RANK[role] ?? 0) >= RANK[need]) return from;
+  return HOME_BY_ROLE[role] ?? "/mesero";
+}
 
 const ROLE_LABEL: Record<string, string> = {
   waiter: "Mesero",
@@ -36,6 +53,7 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
 
 export default function LoginView() {
   const navigate = useNavigate();
+  const from = (useLocation().state as { from?: string } | null)?.from;
   const session = useStore((s) => s.session);
   const localLogin = useStore((s) => s.login);
   const brandName = useBusinessName("BarraLAN");
@@ -51,8 +69,8 @@ export default function LoginView() {
 
   // Ya hay sesión válida (el servidor lo confirmó): directo a su pantalla.
   useEffect(() => {
-    if (session && HOME_BY_ROLE[session.role]) navigate(HOME_BY_ROLE[session.role], { replace: true });
-  }, [session, navigate]);
+    if (session && HOME_BY_ROLE[session.role]) navigate(destination(session.role, from), { replace: true });
+  }, [session, navigate, from]);
 
   const setup = Boolean(server?.needsSetup);
   const offline = !hasServer();
@@ -87,7 +105,7 @@ export default function LoginView() {
     } catch {
       /* sin almacenamiento se pierde el nombre, no la sesión */
     }
-    navigate(HOME_BY_ROLE[res.role] ?? "/mesero", { replace: true });
+    navigate(destination(res.role, from), { replace: true });
   };
 
   const press = (key: string) => {

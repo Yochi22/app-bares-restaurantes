@@ -1,5 +1,5 @@
 import { Suspense, lazy, type ReactNode } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useStore } from "./lib/store";
 import ClientCatalogView from "./views/ClientCatalogView";
 import LoginView from "./views/LoginView";
@@ -18,7 +18,10 @@ const RANK: Record<string, number> = { waiter: 1, cashier: 2, manager: 3, admin:
 /** Sin sesión de personal (o con un rol que no alcanza) se vuelve al PIN. */
 function Staff({ min = "waiter", children }: { min?: string; children: ReactNode }) {
   const session = useStore((s) => s.session);
-  if (!session || (RANK[session.role] ?? 0) < RANK[min]) return <Navigate to="/login" replace />;
+  const location = useLocation();
+  if (!session || (RANK[session.role] ?? 0) < RANK[min]) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
   return <Suspense fallback={null}>{children}</Suspense>;
 }
 
