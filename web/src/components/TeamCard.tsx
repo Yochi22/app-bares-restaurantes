@@ -68,7 +68,7 @@ export function TeamCard() {
   // El PIN nuevo se escribe en el propio aviso (fuera de cualquier diálogo Radix).
   const changePin = async (u: StaffUser) => {
     const res = await swal.fire({
-      title: `Nuevo PIN para ${u.name}`,
+      titleText: `Nuevo PIN para ${u.name}`,
       input: "password",
       inputAttributes: { inputmode: "numeric", maxlength: "8", autocomplete: "new-password" },
       inputValidator: (v) => (/^\d{4,8}$/.test(v ?? "") ? undefined : "De 4 a 8 dígitos (gerencia y administración: 6 a 8)"),

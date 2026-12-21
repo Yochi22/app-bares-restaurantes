@@ -172,6 +172,8 @@ function baseState() {
     counters: { nota: 0, factura: 0, z: 0 },
     lastZAt: 0,
     zReports: [],
+    // mesa → { persona: sha256(clave de su celular) }. Nunca sale del servidor.
+    guestKeys: {},
   };
 }
 
@@ -304,6 +306,7 @@ state.settings = normalizeSettings({}, { ...DEFAULT_SETTINGS, ...(state.settings
 state.counters ??= { nota: 0, factura: 0, z: 0 };
 state.lastZAt ??= 0;
 state.zReports ??= [];
+state.guestKeys ??= {};
 
 // ─── Utilidades de estado ───────────────────────────────────────────────────
 const findMesa = (s, ref) => s.mesas.find((m) => m.id === ref || m.stationId === ref);
@@ -561,6 +564,62 @@ function mesaByToken(s, ref, token) {
   return mesa;
 }
 
+// ─── Personas de la mesa (subcuentas) ───────────────────────────────────────
+// Cada celular entra con el PIN de la mesa y un nombre: eso crea una persona.
+// Sus ítems llevan `guestId`, así se puede cobrar solo su parte. El celular
+// guarda una clave "g-xxxx.secreto": el id es público, el secreto no.
+const GUEST_KEY = /^(g-[a-z0-9]{8,16})\.[a-z0-9]{24,64}$/;
+const MAX_GUESTS = 30;
+
+function guestKeyParts(key) {
+  const match = typeof key === "string" ? GUEST_KEY.exec(key) : null;
+  return match ? { id: match[1], hash: sha256(key) } : null;
+}
+
+/** Id de la persona si su clave es válida en esta mesa; si no, null. */
+function guestIdOf(s, tableId, parts) {
+  return parts && s.guestKeys?.[tableId]?.[parts.id] === parts.hash ? parts.id : null;
+}
+
+const cleanGuestName = (value) =>
+  String(value ?? "").replace(/[\p{C}<>]/gu, "").replace(/\s+/g, " ").trim().slice(0, 24);
+
+/** Persona que manda un comando de cliente. En mesas individuales es obligatoria. */
+function clientGuest(s, mesa, p) {
+  const id = guestIdOf(s, mesa.id, guestKeyParts(p.guest));
+  if (!id && mesa.mode === "individual") throw new Error("escribe tu nombre para abrir tu cuenta");
+  return id;
+}
+
+/** Persona elegida por el personal ("" = sin asignar). */
+function staffGuest(order, guestId) {
+  if (!guestId) return undefined;
+  const guest = (order.guests ?? []).find((g) => g.id === String(guestId));
+  if (!guest) throw new Error("esa persona no está en la mesa");
+  return guest.id;
+}
+
+/** Si alguien que ya pagó vuelve a pedir, su cuenta queda abierta otra vez. */
+const reopenGuest = (order, guestId) =>
+  (order.guests ?? []).map((g) => (g.id === guestId ? { ...g, paidAt: undefined } : g));
+
+const guestNames = (order, items) => {
+  const ids = new Set(items.map((it) => it.guestId).filter(Boolean));
+  return (order.guests ?? []).filter((g) => ids.has(g.id)).map((g) => g.name);
+};
+
+/** Deja la mesa libre: mueren PIN, token, claves de los celulares y avisos. */
+function releaseMesa(s, tableId) {
+  s.mesas = s.mesas.map((m) =>
+    m.id === tableId
+      ? { ...m, status: "closed", mode: undefined, clientToken: undefined, joinCode: undefined, waiter: undefined, waiterAt: undefined }
+      : m,
+  );
+  s.drafts[tableId] = [];
+  delete s.guestKeys[tableId];
+  s.alerts = s.alerts.filter((a) => a.tableId !== tableId);
+}
+
 function draftOf(s, tableId) {
   if (!Array.isArray(s.drafts[tableId])) s.drafts[tableId] = [];
   return s.drafts[tableId];
@@ -653,7 +712,8 @@ const handlers = {
     // pisaba y el reporte de ventas / cierre de caja perdía esa venta.
     const previous = s.orders[mesa.id];
     if (previous && previous.status === "closed") s.orders[previous.id] = previous;
-    s.orders[mesa.id] = { id: uid("ord"), tableId: mesa.id, mode, status: "open", items: [], openedAt: now() };
+    s.orders[mesa.id] = { id: uid("ord"), tableId: mesa.id, mode, status: "open", items: [], guests: [], paid: [], openedAt: now() };
+    delete s.guestKeys[mesa.id];
     s.drafts[mesa.id] = [];
     audit(s, `mesa.activar${waiter ? ` (${waiter})` : ""}`, actor, "table");
   },
@@ -673,6 +733,47 @@ const handlers = {
     mesa.waiter = waiter;
     mesa.waiterAt = now();
     audit(s, `mesa.asignar (${mesa.label} → ${waiter})`, actor, "table");
+  },
+
+  /**
+   * Cierra la mesa sin cobrar. Si no se debe nada (se abrió por error, nadie
+   * pidió, o ya pagaron todos) lo hace cualquiera del personal. Si queda
+   * consumo, solo caja o gerencia y con motivo: se anula y queda en auditoría.
+   */
+  "table.close": (s, p, actor, staff) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    if (mesa.status !== "open") throw new Error("la mesa ya está cerrada");
+    const order = s.orders[mesa.id]?.status === "open" ? s.orders[mesa.id] : null;
+    const due = order ? orderTotal(order) : 0;
+    const unpaid = order ? order.items.filter((it) => it.status !== "voided") : [];
+    const reason = String(p.reason ?? "").trim().slice(0, 60);
+    if (unpaid.length > 0) {
+      if (rank(staff?.role) < rank("cashier")) {
+        throw new Error(`quedan $${(due / 100).toFixed(2)} por cobrar: solo caja o gerencia puede cerrar sin cobro`);
+      }
+      if (reason.length < 3) throw new Error("indica el motivo para cerrar sin cobrar");
+    }
+    if (order) {
+      delete s.orders[mesa.id];
+      // Con ítems (anulados) se guarda: el corte de caja los cuenta como anulaciones.
+      if (order.items.length > 0) {
+        s.orders[order.id] = {
+          ...order,
+          status: "closed",
+          cancelled: true,
+          closedAt: now(),
+          items: order.items.map((it) => (it.status === "voided" ? it : { ...it, status: "voided", voidReason: reason })),
+        };
+      }
+    }
+    releaseMesa(s, mesa.id);
+    audit(
+      s,
+      unpaid.length > 0 ? `mesa.cerrar_sin_cobro (${mesa.label} · $${(due / 100).toFixed(2)} · ${reason})` : `mesa.cerrar (${mesa.label})`,
+      actor,
+      "table",
+    );
   },
 
   "table.create": (s, p, actor) => {
@@ -708,16 +809,41 @@ const handlers = {
     audit(s, "mesa.nuevo_pin", actor, "table");
   },
 
+  /** Un celular entra a la mesa con nombre propio. Repetirlo solo cambia el nombre. */
+  "guest.join": (s, p) => {
+    const mesa = mesaByToken(s, p.tableId, p.token);
+    const order = requireOrder(s, mesa);
+    const parts = guestKeyParts(p.guest);
+    if (!parts) throw new Error("no se pudo identificar este celular");
+    const keys = (s.guestKeys[mesa.id] ??= {});
+    if (keys[parts.id] && keys[parts.id] !== parts.hash) throw new Error("no se pudo identificar este celular");
+    const others = (order.guests ?? []).filter((g) => g.id !== parts.id);
+    const known = (order.guests ?? []).find((g) => g.id === parts.id);
+    if (!known && others.length >= MAX_GUESTS) throw new Error("la mesa ya tiene demasiadas personas");
+    const wanted = cleanGuestName(p.name) || known?.name || `Invitado ${others.length + 1}`;
+    // Dos "Ana" en la misma mesa: la segunda es "Ana 2".
+    const taken = new Set(others.map((g) => g.name.toLowerCase()));
+    let name = wanted;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${wanted} ${n}`;
+    keys[parts.id] = parts.hash;
+    s.orders[mesa.id] = {
+      ...order,
+      guests: known ? order.guests.map((g) => (g.id === parts.id ? { ...g, name } : g)) : [...others, { id: parts.id, name, joinedAt: now() }],
+    };
+  },
+
+  // El carrito es de cada celular: que uno envíe lo suyo no manda lo de otro.
   "draft.add": (s, p, actor) => {
     const mesa = mesaByToken(s, p.tableId, p.token);
     const product = requireProduct(s, String(p.productId ?? ""));
     requireOrder(s, mesa);
+    const guestId = clientGuest(s, mesa, p) ?? undefined;
     const draft = draftOf(s, mesa.id);
-    const line = draft.find((c) => c.productId === product.id);
+    const line = draft.find((c) => c.productId === product.id && c.guestId === guestId);
     if (line) {
       line.qty = clampQty(line.qty + 1);
     } else {
-      draft.push({ productId: product.id, qty: 1 });
+      draft.push({ productId: product.id, qty: 1, guestId });
     }
   },
 
@@ -726,14 +852,16 @@ const handlers = {
     const productId = String(p.productId ?? "");
     const qty = clampQty(p.qty);
     const draft = draftOf(s, mesa.id);
-    const next = qty <= 0 ? draft.filter((c) => c.productId !== productId) : draft.map((c) => (c.productId === productId ? { ...c, qty } : c));
-    s.drafts[mesa.id] = next;
+    const guestId = clientGuest(s, mesa, p) ?? undefined;
+    const mine = (c) => c.productId === productId && c.guestId === guestId;
+    s.drafts[mesa.id] = qty <= 0 ? draft.filter((c) => !mine(c)) : draft.map((c) => (mine(c) ? { ...c, qty } : c));
   },
 
   "draft.confirm": (s, p, actor) => {
     const mesa = mesaByToken(s, p.tableId, p.token);
     const order = requireOrder(s, mesa);
-    const draft = draftOf(s, mesa.id);
+    const guestId = clientGuest(s, mesa, p) ?? undefined;
+    const draft = draftOf(s, mesa.id).filter((c) => c.guestId === guestId);
     if (draft.length === 0) throw new Error("no hay nada que confirmar");
     // El servidor pone los precios: el celular solo manda ids y cantidades.
     const round = order.items.reduce((max, it) => Math.max(max, it.round ?? 1), 0) + 1;
@@ -753,11 +881,13 @@ const handlers = {
         status: "pending",
         round,
         locked: true,
+        guestId,
       };
     });
-    s.orders[mesa.id] = { ...order, items: [...order.items, ...items] };
-    s.drafts[mesa.id] = [];
-    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items, waiter: mesa.waiter, at: now() }));
+    const next = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, ...items] };
+    s.orders[mesa.id] = next;
+    s.drafts[mesa.id] = draftOf(s, mesa.id).filter((c) => c.guestId !== guestId);
+    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items, waiter: mesa.waiter, guest: guestNames(next, items)[0], at: now() }));
   },
 
   "item.add": (s, p, actor) => {
@@ -765,6 +895,7 @@ const handlers = {
     if (!mesa) throw new Error("mesa no encontrada");
     const order = requireOrder(s, mesa);
     const product = requireProduct(s, String(p.productId ?? ""));
+    const guestId = staffGuest(order, p.guestId);
     const round = order.items.reduce((max, it) => Math.max(max, it.round ?? 1), 0) + 1;
     const item = {
       id: uid("item"),
@@ -778,10 +909,29 @@ const handlers = {
       status: "pending",
       round,
       locked: true,
+      guestId,
     };
-    s.orders[mesa.id] = { ...order, items: [...order.items, item] };
-    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items: [item], waiter: mesa.waiter, at: now() }));
+    s.orders[mesa.id] = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, item] };
+    queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items: [item], waiter: mesa.waiter, guest: guestNames(order, [item])[0], at: now() }));
     audit(s, `item.agregar (${product.name})`, actor, "order_item");
+  },
+
+  /** Pasa un ítem a la cuenta de otra persona de la mesa ("" = sin asignar). */
+  "item.assign": (s, p, actor) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    const order = requireOrder(s, mesa);
+    const item = order.items.find((it) => it.id === String(p.itemId ?? ""));
+    if (!item || item.status === "voided") throw new Error("ítem no encontrado");
+    const guestId = staffGuest(order, p.guestId);
+    if (item.guestId === guestId) return;
+    s.orders[mesa.id] = {
+      ...order,
+      guests: reopenGuest(order, guestId),
+      items: order.items.map((it) => (it.id === item.id ? { ...it, guestId } : it)),
+    };
+    const name = (order.guests ?? []).find((g) => g.id === guestId)?.name ?? "sin asignar";
+    audit(s, `item.pasar (${item.qty}× ${item.name} → ${name})`, actor, "order_item");
   },
 
   "item.void": (s, p, actor, staff) => {
@@ -814,29 +964,31 @@ const handlers = {
     const status = p.served === false ? "pending" : "served";
     const from = status === "served" ? "pending" : "served";
 
+    const all = [...order.items, ...(order.paidItems ?? [])];
+    const mark = (list, hit) =>
+      list.map((it) => (hit(it) ? { ...it, status, servedAt: status === "served" ? now() : undefined } : it));
+
     if (p.all === true) {
-      const targets = order.items.filter((it) => it.status === from);
+      const targets = all.filter((it) => it.status === from);
       if (targets.length === 0) return;
       const ids = new Set(targets.map((it) => it.id));
       s.orders[mesa.id] = {
         ...order,
-        items: order.items.map((it) =>
-          ids.has(it.id) ? { ...it, status, servedAt: status === "served" ? now() : undefined } : it,
-        ),
+        items: mark(order.items, (it) => ids.has(it.id)),
+        paidItems: mark(order.paidItems ?? [], (it) => ids.has(it.id)),
       };
       audit(s, status === "served" ? `item.servir (${targets.length} ítems)` : `item.pendiente (${targets.length} ítems)`, actor, "order_item");
       return;
     }
 
     const itemId = String(p.itemId ?? "");
-    const item = order.items.find((it) => it.id === itemId);
+    const item = all.find((it) => it.id === itemId);
     if (!item) throw new Error("ítem no encontrado");
     if (item.status === "voided") throw new Error("el ítem está anulado");
     s.orders[mesa.id] = {
       ...order,
-      items: order.items.map((it) =>
-        it.id === itemId ? { ...it, status, servedAt: status === "served" ? now() : undefined } : it,
-      ),
+      items: mark(order.items, (it) => it.id === itemId),
+      paidItems: mark(order.paidItems ?? [], (it) => it.id === itemId),
     };
     audit(s, status === "served" ? `item.servir (${item.name})` : `item.pendiente (${item.name})`, actor, "order_item");
   },
@@ -863,7 +1015,30 @@ const handlers = {
   "order.pay": (s, p, actor) => {
     const mesa = findMesa(s, String(p.tableId ?? ""));
     if (!mesa) throw new Error("mesa no encontrada");
-    const order = requireOrder(s, mesa);
+    const open = requireOrder(s, mesa);
+    // Sin `itemIds` se cobra todo y se cierra la mesa. Con `itemIds` se cobra
+    // solo esa parte: sale como una venta aparte (su nota, su pago, su corte) y
+    // lo demás sigue pendiente en la mesa.
+    const live = open.items.filter((it) => it.status !== "voided");
+    const partial = p.itemIds !== undefined && p.itemIds !== null;
+    const picked = new Set(partial && Array.isArray(p.itemIds) ? p.itemIds.map(String) : []);
+    if (partial) {
+      if (picked.size === 0) throw new Error("elige qué parte de la cuenta se cobra");
+      if ([...picked].some((id) => !live.some((it) => it.id === id))) {
+        throw new Error("la cuenta cambió: revisa lo elegido y cobra otra vez");
+      }
+    }
+    const rest = partial ? live.filter((it) => !picked.has(it.id)) : [];
+    const chosen = partial ? live.filter((it) => picked.has(it.id)) : live;
+    // Quedan saldadas las personas a las que no les falta nada por pagar.
+    const settled = (open.guests ?? []).filter(
+      (g) => chosen.some((it) => it.guestId === g.id) && !rest.some((it) => it.guestId === g.id),
+    );
+    const settledIds = new Set(settled.map((g) => g.id));
+    // Si falta alguien por pedir o por pagar, la mesa sigue abierta.
+    const closes = !partial || (rest.length === 0 && (open.guests ?? []).every((g) => g.paidAt || settledIds.has(g.id)));
+    const names = guestNames(open, chosen);
+    const order = closes ? open : { ...open, id: uid("ord"), parentId: open.id, items: chosen, guests: undefined, paid: undefined, paidItems: undefined };
     const lines = Array.isArray(p.payments) ? p.payments : [];
     if (lines.length === 0) throw new Error("no hay pagos registrados");
     const payments = lines.map((line) => {
@@ -901,7 +1076,7 @@ const handlers = {
     }
     const document = buildDocument({
       order,
-      mesa,
+      mesa: partial && names.length ? { ...mesa, label: `${mesa.label} · ${names.join(", ")}`.slice(0, 80) } : mesa,
       payments,
       settings: s.settings,
       counters: s.counters,
@@ -909,17 +1084,38 @@ const handlers = {
       cashier: String(actor).slice(0, 40),
       at: now(),
     });
-    s.orders[mesa.id] = { ...order, status: "closed", payments, closedAt: document.issuedAt, document };
+    const sale = { ...order, status: "closed", payments, closedAt: document.issuedAt, document };
     for (let i = 0; i < s.settings.printers.receiptCopies; i++) {
       queuePrint("receipt", receiptTicket(document, s.settings.business));
     }
-    s.mesas = s.mesas.map((m) =>
-      m.id === mesa.id
-        ? { ...m, status: "closed", mode: undefined, clientToken: undefined, joinCode: undefined, waiter: undefined, waiterAt: undefined }
-        : m,
-    );
-    s.drafts[mesa.id] = [];
-    s.alerts = s.alerts.filter((a) => a.tableId !== mesa.id);
+    if (closes) {
+      s.orders[mesa.id] = sale;
+      releaseMesa(s, mesa.id);
+    } else {
+      s.orders[sale.id] = sale;
+      s.orders[mesa.id] = {
+        ...open,
+        items: open.items.filter((it) => !picked.has(it.id)),
+        // Pagado pero sin servir: sigue en el tablero del mesero.
+        paidItems: [...(open.paidItems ?? []), ...chosen.filter((it) => it.status === "pending")],
+        guests: (open.guests ?? []).map((g) => (settledIds.has(g.id) ? { ...g, paidAt: sale.closedAt } : g)),
+        paid: [
+          ...(open.paid ?? []),
+          {
+            orderId: sale.id,
+            at: sale.closedAt,
+            totalMinor: document.totalMinor,
+            number: `${document.series}-${document.number}`,
+            names,
+            guestIds: [...new Set(chosen.map((it) => it.guestId).filter(Boolean))],
+          },
+        ],
+      };
+      // Se borra el aviso de quien ya pagó; el de los demás sigue vivo.
+      s.alerts = s.alerts.filter(
+        (a) => a.tableId !== mesa.id || a.type !== "bill_request" || (a.scope === "table" ? rest.length > 0 : !settledIds.has(a.guestId)),
+      );
+    }
     // La auditoría deja constancia de en qué moneda y a qué tasa se cobró.
     const paidUsd = payments.filter((x) => x.currency !== "VES").reduce((acc, x) => acc + x.amountMinor, 0);
     const paidBs = payments.filter((x) => x.currency === "VES").reduce((acc, x) => acc + (x.originalMinor ?? 0), 0);
@@ -929,7 +1125,8 @@ const handlers = {
     ]
       .filter(Boolean)
       .join(" + ");
-    audit(s, `order.cobrar (${document.series}-${document.number} · ${detail || "sin monto"})`, actor, "order");
+    const part = closes ? "" : ` · parcial${names.length ? ` ${names.join(", ")}` : ""}`;
+    audit(s, `order.cobrar (${document.series}-${document.number} · ${detail || "sin monto"}${part})`, actor, "order");
   },
 
   "order.reprint": (s, p) => {
@@ -992,15 +1189,28 @@ const handlers = {
   "call.create": (s, p) => {
     const mesa = mesaByToken(s, p.tableId, p.token);
     const type = ["call_waiter", "bill_request", "help"].includes(p.type) ? p.type : "call_waiter";
-    const pending = s.alerts.some((a) => a.tableId === mesa.id && a.type === type && a.status === "pending");
-    if (pending) return; // evita spam del mismo aviso
-    s.alerts.unshift({ id: uid("call"), tableId: mesa.id, type, status: "pending", createdAt: now() });
+    const guestId = guestIdOf(s, mesa.id, guestKeyParts(p.guest)) ?? undefined;
+    // En mesa individual nadie pide la cuenta de los demás.
+    const scope = guestId && (mesa.mode === "individual" || p.scope === "mine") ? "mine" : "table";
+    const guestName = (s.orders[mesa.id]?.guests ?? []).find((g) => g.id === guestId)?.name;
+    const active = s.alerts.find(
+      (a) => a.tableId === mesa.id && a.type === type && (a.guestId === guestId || (scope === "table" && a.scope === "table")) && ["pending", "acknowledged"].includes(a.status),
+    );
+    if (active) {
+      if (active.status === "pending" && active.scope === scope) return; // evita spam del mismo aviso
+      // Insiste, o cambia de "lo mío" a "toda la mesa": vuelve a sonar.
+      Object.assign(active, { status: "pending", scope, createdAt: now(), reply: undefined, by: undefined });
+      return;
+    }
+    s.alerts.unshift({ id: uid("call"), tableId: mesa.id, type, status: "pending", createdAt: now(), guestId, guestName, scope });
     if (s.alerts.length > 100) s.alerts.length = 100;
   },
 
-  "call.ack": (s, p) => {
+  // `reply` es lo que lee el cliente: "table" = voy a la mesa, "cashier" = pase por caja.
+  "call.ack": (s, p, actor, staff) => {
     const id = String(p.id ?? "");
-    s.alerts = s.alerts.map((a) => (a.id === id ? { ...a, status: "acknowledged" } : a));
+    const reply = p.reply === "cashier" ? "cashier" : "table";
+    s.alerts = s.alerts.map((a) => (a.id === id ? { ...a, status: "acknowledged", reply, by: staff?.name ?? actor } : a));
   },
 
   "call.resolve": (s, p) => {
@@ -1076,14 +1286,16 @@ const ROLE_RANK = { waiter: 1, cashier: 2, manager: 3, admin: 4 };
 const rank = (role) => ROLE_RANK[role] ?? 0;
 
 // Lo único que puede hacer alguien sin sesión de personal (con token de su mesa).
-const CLIENT_COMMANDS = new Set(["draft.add", "draft.qty", "draft.confirm", "call.create"]);
+const CLIENT_COMMANDS = new Set(["guest.join", "draft.add", "draft.qty", "draft.confirm", "call.create"]);
 
 // Rol mínimo para cada comando de personal. Lo que no esté aquí no existe.
 const COMMAND_ROLE = {
   "table.activate": "waiter",
   "table.assign": "waiter",
+  "table.close": "waiter", // con consumo sin cobrar exige caja (se comprueba dentro)
   "pin.rotate": "waiter",
   "item.add": "waiter",
+  "item.assign": "waiter",
   "item.void": "waiter", // lo servido exige caja (se comprueba dentro)
   "item.serve": "waiter",
   "call.ack": "waiter",
@@ -1263,25 +1475,36 @@ function useTicket(ticket) {
  * ve SU cuenta: su borrador, su pedido y sus llamados. El resto de la red ve el
  * menú y el estado de las mesas, pero nunca la cuenta de otra mesa.
  */
-function publicView(s, viewer = null) {
+function publicView(s, viewer = null, guestId = null) {
   const tableId = viewer?.id ?? null;
-  const { settings, counters, zReports, lastZAt, fiscalProfile, ...rest } = s;
+  const { settings, counters, zReports, lastZAt, fiscalProfile, guestKeys, ...rest } = s;
+  const mine = (row) => (row.guestId ?? null) === guestId;
+  let order = tableId ? s.orders[tableId] : null;
+  // Mesa individual: cada celular ve lo suyo y lo que nadie ha asignado aún.
+  if (order && viewer.mode === "individual") {
+    order = {
+      ...order,
+      items: order.items.filter((it) => !it.guestId || mine(it)),
+      paidItems: (order.paidItems ?? []).filter(mine),
+      paid: (order.paid ?? []).filter((x) => guestId && x.guestIds.includes(guestId)),
+    };
+  }
   return {
     ...rest,
     settings: { business: { name: settings.business.name } },
     session: null,
     audit: [],
     mesas: s.mesas.map(({ joinCode, clientToken, ...mesa }) => mesa),
-    drafts: tableId && s.drafts[tableId] ? { [tableId]: s.drafts[tableId] } : {},
-    orders: tableId && s.orders[tableId] ? { [tableId]: s.orders[tableId] } : {},
-    alerts: tableId ? s.alerts.filter((a) => a.tableId === tableId) : [],
+    drafts: tableId && s.drafts[tableId] ? { [tableId]: s.drafts[tableId].filter(mine) } : {},
+    orders: order ? { [tableId]: order } : {},
+    alerts: tableId ? s.alerts.filter((a) => a.tableId === tableId && (!a.guestId || a.scope === "table" || mine(a))) : [],
     scope: tableId ? "table" : "public",
     viewerTable: tableId,
   };
 }
 
 /** Vista de personal: estado completo (con PIN de mesa). */
-function staffView(s) {
+function staffView({ guestKeys, ...s }) {
   return { ...s, scope: "staff", viewerTable: null, printStatus, fiscalStatus: fiscalInfo() };
 }
 
@@ -1300,6 +1523,12 @@ function mesaOf(url, s = state) {
   }
 }
 
+/** Vista pública de una petición: mesa por `m`/`t` y persona por `g`. */
+function viewFor(url) {
+  const mesa = mesaOf(url);
+  return publicView(state, mesa, mesa && guestIdOf(state, mesa.id, guestKeyParts(url.searchParams.get("g"))));
+}
+
 /** ¿La petición trae credenciales de personal que ya no son válidas? */
 function staleStaff(req) {
   const token = req.headers["x-staff-token"];
@@ -1312,7 +1541,7 @@ function redact(payload) {
   if (!payload || typeof payload !== "object") return payload;
   const out = Array.isArray(payload) ? [] : {};
   for (const [k, v] of Object.entries(payload)) {
-    if (k === "token" || k === "pin") out[k] = "***";
+    if (k === "token" || k === "pin" || k === "guest") out[k] = "***";
     else if (k === "imageUrl" && typeof v === "string" && v.length > 80) out[k] = `${v.slice(0, 40)}…`;
     else out[k] = v && typeof v === "object" ? redact(v) : v;
   }
@@ -1430,10 +1659,17 @@ function broadcastNow() {
       if (!meta.tableId) {
         json = publicJson;
       } else {
-        if (!byTable.has(meta.tableId)) {
-          byTable.set(meta.tableId, JSON.stringify(publicView(state, findMesa(state, meta.tableId))));
+        // El token se revisa en cada envío: un celular de la visita anterior que
+        // siga conectado no puede ver la cuenta de quienes se sentaron después.
+        const mesa = findMesa(state, meta.tableId);
+        if (!mesa || mesa.status !== "open" || mesa.clientToken !== meta.token) {
+          json = publicJson;
+        } else {
+          const guestId = guestIdOf(state, mesa.id, meta.guest);
+          const key = `${mesa.id}|${guestId ?? ""}`;
+          if (!byTable.has(key)) byTable.set(key, JSON.stringify(publicView(state, mesa, guestId)));
+          json = byTable.get(key);
         }
-        json = byTable.get(meta.tableId);
       }
     }
     res.write(`event: state\ndata: ${json}\n\n`);
@@ -1640,7 +1876,7 @@ function limiter(max, windowMs) {
 const joinAllowed = limiter(15, 120_000); // PIN de mesa por IP+mesa
 const loginAllowed = limiter(10, 300_000); // login de personal por IP
 const cmdAllowed = limiter(240, 60_000); // comandos por IP (un local entero puede compartir IP)
-const tableCmdAllowed = limiter(60, 60_000); // comandos de cliente por mesa
+const tableCmdAllowed = limiter(120, 60_000); // comandos de cliente por mesa (varios celulares)
 // Fallos de PIN por mesa, de cualquier IP: a los 20 el PIN se cambia solo.
 const tablePinFails = limiter(20, 600_000);
 
@@ -1682,7 +1918,7 @@ async function handleApi(req, res, url) {
   if (path === "/api/state") {
     if (staff) return sendJson(res, 200, staffView(state));
     if (staleStaff(req)) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
-    return sendJson(res, 200, publicView(state, mesaOf(url)));
+    return sendJson(res, 200, viewFor(url));
   }
 
   if (path === "/api/staff/login" && req.method === "POST") {
@@ -1771,7 +2007,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req, staff ? 1_000_000 : 16_000);
     const type = String(body.type ?? "").slice(0, 40);
     const payload = body.payload && typeof body.payload === "object" ? body.payload : {};
-    if (!staff && !tableCmdAllowed(String(payload.tableId ?? ip))) {
+    if (!staff && !tableCmdAllowed(findMesa(state, String(payload.tableId ?? ""))?.id ?? ip)) {
       return sendJson(res, 429, { ok: false, error: "demasiadas peticiones desde esta mesa" });
     }
     // El autor lo pone el servidor: el personal por su sesión, el cliente por su mesa.
@@ -1785,7 +2021,7 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, {
       ok: true,
       version: state.version,
-      state: staff ? staffView(state) : publicView(state, mesaOf(url)),
+      state: staff ? staffView(state) : viewFor(url),
     });
   }
 
@@ -1833,7 +2069,7 @@ async function handleApi(req, res, url) {
   if (path === "/api/sales" && req.method === "GET") {
     if (!staff || rank(staff.role) < rank("manager")) return sendJson(res, staff ? 403 : 401, { ok: false, error: ROLE_ERRORS.manager });
     const days = Math.max(1, Math.min(400, Number(url.searchParams.get("days")) || 30));
-    const orders = closedOrdersSince(state, now() - days * DAY).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
+    const orders = closedOrdersSince(state, now() - days * DAY).filter((o) => !o.cancelled).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
     return sendJson(res, 200, { ok: true, days, orders });
   }
 
@@ -1925,10 +2161,12 @@ async function handleApi(req, res, url) {
       staff: Boolean(streamStaff),
       staffName: streamStaff?.name ?? null,
       tableId: viewer?.id ?? null,
+      token: url.searchParams.get("t"),
+      guest: guestKeyParts(url.searchParams.get("g")),
       at: streamStaff?.at ?? 0,
       ip,
     });
-    res.write(`event: state\ndata: ${JSON.stringify(streamStaff ? staffView(state) : publicView(state, viewer))}\n\n`);
+    res.write(`event: state\ndata: ${JSON.stringify(streamStaff ? staffView(state) : viewFor(url))}\n\n`);
     res.on("close", () => clients.delete(res));
     return;
   }

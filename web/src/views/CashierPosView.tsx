@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Calculator, Plus, Printer, ReceiptText, Trash2 } from "lucide-react";
+import { AlertTriangle, BellRing, Calculator, Plus, Printer, ReceiptText, Trash2 } from "lucide-react";
 import { AlertsStrip } from "@/components/AlertsStrip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,6 +34,7 @@ interface PayLine {
 export default function CashierPosView() {
   const orders = useStore((s) => s.orders);
   const mesas = useStore((s) => s.mesas);
+  const alerts = useStore((s) => s.alerts);
   const payOrder = useStore((s) => s.payOrder);
   const rate = useStore((s) => s.rate);
   const rateMicro = rate && rate.bsPerUsdMicro > 0 ? rate.bsPerUsdMicro : null;
@@ -53,13 +54,37 @@ export default function CashierPosView() {
   const activeOrder = openOrders.find((o) => o.tableId === selectedTableId) ?? openOrders[0];
   const activeMesa = activeOrder ? mesas.find((m) => m.id === activeOrder.tableId) : undefined;
 
-  const gross = useMemo(
-    () =>
-      (activeOrder?.items ?? [])
-        .filter((i) => i.status !== "voided")
-        .reduce((a, i) => a + i.unitPriceMinor * i.qty, 0),
-    [activeOrder],
-  );
+  const liveItems = useMemo(() => (activeOrder?.items ?? []).filter((i) => i.status !== "voided"), [activeOrder]);
+  // Qué parte se cobra: null = toda la mesa (y se cierra).
+  const [part, setPart] = useState<{ orderId: string; ids: string[] } | null>(null);
+  const partIds = part && part.orderId === activeOrder?.id ? new Set(part.ids) : null;
+  const chosen = partIds ? liveItems.filter((i) => partIds.has(i.id)) : liveItems;
+  const gross = chosen.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0);
+  const restMinor = liveItems.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0) - gross;
+
+  const guests = activeOrder?.guests ?? [];
+  const people = [...guests, ...(guests.length > 0 ? [{ id: "", name: "Sin asignar" }] : [])]
+    .map((g) => {
+      const items = liveItems.filter((i) => (i.guestId ?? "") === g.id);
+      return { id: g.id, name: g.name, ids: items.map((i) => i.id), dueMinor: items.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0) };
+    })
+    .filter((g) => g.ids.length > 0);
+  const nameOf = (id?: string) => guests.find((g) => g.id === id)?.name;
+  const billCalls = alerts.filter((a) => a.type === "bill_request" && (a.status === "pending" || a.status === "acknowledged"));
+  const askedFor = (guestId: string) =>
+    billCalls.some((a) => a.tableId === activeOrder?.tableId && a.scope === "mine" && a.guestId === guestId);
+
+  // Al cambiar lo que se cobra, los montos tecleados ya no valen.
+  const choose = (ids: string[] | null) => {
+    setPart(ids && activeOrder ? { orderId: activeOrder.id, ids } : null);
+    setPayLines((ls) => ls.map((l) => ({ ...l, amount: "" })));
+  };
+  const toggle = (ids: string[]) => {
+    const next = new Set(partIds ?? []);
+    const all = ids.every((id) => next.has(id));
+    ids.forEach((id) => (all ? next.delete(id) : next.add(id)));
+    choose(next.size > 0 ? [...next] : null);
+  };
 
   /** Monto tecleado → USD (centavos): la moneda canónica de la cuenta. */
   const toUsdMinor = (line: PayLine): number => {
@@ -127,15 +152,30 @@ export default function CashierPosView() {
       return;
     }
     setPaying(true);
-    const out = await request("order.pay", { tableId: activeOrder.tableId, payments });
+    const out = await request("order.pay", {
+      tableId: activeOrder.tableId,
+      payments,
+      itemIds: partIds ? chosen.map((i) => i.id) : undefined,
+    });
     setPaying(false);
     if (!out.ok) {
       toastAlert(out.error ?? "No se pudo cobrar");
       return;
     }
     setPayLines([{ method: "zelle", amount: "", reference: "" }]);
-    const doc = useStore.getState().orders[activeOrder.tableId]?.document;
+    setPart(null);
+    // Un cobro parcial es una venta aparte: se toma la última cobrada de esa mesa.
+    const doc = Object.values(useStore.getState().orders)
+      .filter((o) => o.tableId === activeOrder.tableId && o.document)
+      .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))[0]?.document;
     toastSuccess(doc ? `${doc.type === "factura" ? "Factura" : "Nota"} ${doc.series}-${doc.number}` : "Cuenta cobrada");
+  };
+
+  const closeSettled = async () => {
+    if (!activeOrder) return;
+    const out = await request("table.close", { tableId: activeOrder.tableId });
+    if (out.ok) toastSuccess("Mesa cerrada");
+    else toastAlert(out.error ?? "No se pudo cerrar la mesa");
   };
 
   const recent = Object.values(orders)
@@ -214,11 +254,17 @@ export default function CashierPosView() {
               return (
                 <button
                   key={o.id}
-                  onClick={() => setSelectedTableId(o.tableId)}
+                  onClick={() => {
+                    setSelectedTableId(o.tableId);
+                    if (o.id !== activeOrder?.id) choose(null);
+                  }}
                   className={`rounded-xl border px-4 py-2 text-sm font-medium transition-colors ${
                     isActive ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-accent"
                   }`}
                 >
+                  {billCalls.some((a) => a.tableId === o.tableId) && (
+                    <BellRing className="mr-1 inline h-3.5 w-3.5 text-amber-500" aria-label="Pidió la cuenta" />
+                  )}
                   {mesa?.label ?? o.tableId}
                   {mesa?.waiter && (
                     <span className="ml-1 text-[11px] font-normal opacity-70">· {mesa.waiter}</span>
@@ -236,16 +282,58 @@ export default function CashierPosView() {
               </div>
               <span className="num text-xs text-muted-foreground">{activeOrder?.id}</span>
             </div>
+            {people.length > 0 && (
+              <div className="mb-4">
+                <p className="mb-1.5 text-xs text-muted-foreground">¿Qué se cobra ahora?</p>
+                <div className="flex flex-wrap gap-2">
+                  <PartChip active={!partIds} onClick={() => choose(null)} label="Toda la mesa" />
+                  {people.map((g) => (
+                    <PartChip
+                      key={g.id || "none"}
+                      active={!!partIds && g.ids.every((id) => partIds.has(id))}
+                      onClick={() => toggle(g.ids)}
+                      label={g.name}
+                      amount={formatMinor(g.dueMinor)}
+                      asked={!!g.id && askedFor(g.id)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="space-y-2">
-              {activeOrder?.items.filter((i) => i.status !== "voided").map((i) => (
-                <div key={i.id} className="flex items-baseline gap-3 text-sm">
+              {liveItems.map((i) => (
+                <label
+                  key={i.id}
+                  className={cn("flex cursor-pointer items-baseline gap-3 text-sm", partIds && !partIds.has(i.id) && "opacity-40")}
+                >
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 self-center accent-emerald-600"
+                    checked={partIds?.has(i.id) ?? false}
+                    onChange={() => toggle([i.id])}
+                    aria-label={`Cobrar aparte ${i.name}`}
+                  />
                   <span className="num w-7 text-muted-foreground">{i.qty}×</span>
-                  <span className="flex-1">{i.name}</span>
+                  <span className="flex-1">
+                    {i.name}
+                    {nameOf(i.guestId) && <span className="ml-1.5 text-xs text-muted-foreground">{nameOf(i.guestId)}</span>}
+                  </span>
                   <span className="num">{formatMinor(i.unitPriceMinor * i.qty)}</span>
+                </label>
+              ))}
+              {(activeOrder?.paid ?? []).map((x) => (
+                <div key={x.orderId} className="flex items-baseline gap-3 text-sm text-emerald-700">
+                  <span className="flex-1">
+                    ✓ {x.names.join(", ") || "Parte"} pagó <span className="num text-xs opacity-70">{x.number}</span>
+                  </span>
+                  <span className="num">{formatMinor(x.totalMinor)}</span>
                 </div>
               ))}
               <div className="rule-dashed flex items-center justify-between pt-3 font-semibold">
-                <span>Total</span>
+                <span>
+                  {partIds ? "Parte a cobrar" : "Total"}
+                  {partIds && <span className="block text-xs font-normal text-muted-foreground">Quedan {formatMinor(restMinor)} en la mesa</span>}
+                </span>
                 <span className="text-right">
                   <span className="num text-3xl">{formatMinor(total)}</span>
                   {rateMicro && (
@@ -394,8 +482,13 @@ export default function CashierPosView() {
               </div>
 
               <Button variant="brand" size="lg" className="w-full" disabled={!canPay || paying} onClick={doPay}>
-                <ReceiptText className="h-4 w-4" /> {paying ? "Cobrando…" : `Cobrar ${formatMinor(total)}`}
+                <ReceiptText className="h-4 w-4" /> {paying ? "Cobrando…" : `Cobrar ${formatMinor(total)}${partIds ? "" : " y cerrar mesa"}`}
               </Button>
+              {liveItems.length === 0 && hasServer() && (
+                <Button variant="outline" className="w-full" onClick={closeSettled}>
+                  {(activeOrder?.paid?.length ?? 0) > 0 ? "Todo pagado: cerrar mesa" : "Sin consumo: cerrar mesa"}
+                </Button>
+              )}
               {missingRate && (
                 <p className="text-center text-[11px] text-amber-700">
                   Cobrar en bolívares necesita la tasa del día (Gerencia → Tasa BCV).
@@ -410,7 +503,7 @@ export default function CashierPosView() {
               {settings?.business.rif && <p className="text-center">RIF {settings.business.rif}</p>}
               <p className="text-center">{fiscal?.enabled ? "Factura" : "Nota de Consumo"}</p>
               <div className="my-2 border-t border-dashed" />
-              {activeOrder?.items.filter((i) => i.status !== "voided").map((i) => (
+              {chosen.map((i) => (
                 <p key={i.id}>{i.qty}x {i.name} ... {formatMinor(i.unitPriceMinor * i.qty)}</p>
               ))}
               <div className="my-2 border-t border-dashed" />
@@ -431,5 +524,23 @@ export default function CashierPosView() {
         </section>
       </div>
     </AppShell>
+  );
+}
+
+function PartChip({ active, onClick, label, amount, asked }: { active: boolean; onClick: () => void; label: string; amount?: string; asked?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn(
+        "rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
+        active ? "border-primary bg-primary text-primary-foreground" : asked ? "border-amber-400 bg-amber-50 text-amber-950" : "bg-card hover:bg-accent",
+      )}
+    >
+      {asked && <BellRing className="mr-1 inline h-3.5 w-3.5" aria-label="Pidió su cuenta" />}
+      {label}
+      {amount && <span className="num ml-1.5 text-xs opacity-75">{amount}</span>}
+    </button>
   );
 }

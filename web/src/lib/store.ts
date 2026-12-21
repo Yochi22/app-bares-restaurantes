@@ -4,6 +4,7 @@ import { confirmRoundMock } from "./api";
 import { products as catalog, categories as categoriesSeed, mesas as mesasSeed, auditSeed, seedOrders } from "./mock-data";
 import { rateToMicro } from "./money";
 import { todayCaracas } from "./rate";
+import { myGuestId } from "./guest";
 import { ws } from "./ws";
 import type {
   AuditEntry,
@@ -107,6 +108,12 @@ interface AppState {
   activateTable: (tableId: string, mode: "grupal" | "individual") => void;
   /** Deja la mesa a nombre de un mesero ("" = liberarla, sin dueño). */
   assignTable: (tableId: string, waiter: string) => void;
+  /** Cierra la mesa sin cobrar. Con consumo pendiente exige motivo (caja o gerencia). */
+  closeTable: (tableId: string, reason?: string) => void;
+  /** Modo sin servidor: agrega a este dispositivo como persona de la mesa. */
+  joinGuestLocal: (tableId: string, guestId: string, name: string) => void;
+  /** Pasa un ítem a la cuenta de otra persona ("" = sin asignar). */
+  assignItem: (tableId: string, itemId: string, guestId: string) => void;
   addMesa: (input: { label: string; zone: string; capacity: number }) => void;
   removeMesa: (tableId: string) => void;
   joinTable: (tableId: string, code: string) => string | null;
@@ -115,7 +122,7 @@ interface AppState {
   setDraftQty: (tableId: string, productId: string, qty: number, clientToken?: string) => void;
   confirmRound: (tableId: string, clientToken?: string) => Promise<void>;
 
-  addItem: (tableId: string, productId: string) => void;
+  addItem: (tableId: string, productId: string, guestId?: string) => void;
   voidItem: (tableId: string, itemId: string, reason: string) => void;
   /** Marca (o desmarca) un ítem como servido: es lo que ve el cliente al instante. */
   setItemServed: (tableId: string, itemId: string, served: boolean) => void;
@@ -123,8 +130,8 @@ interface AppState {
   serveAll: (tableId: string) => void;
 
   payOrder: (tableId: string, payments: Omit<Payment, "id">[]) => void;
-  callWaiter: (tableId: string, type: CallRequest["type"], clientToken?: string) => void;
-  acknowledgeAlert: (id: string) => void;
+  callWaiter: (tableId: string, type: CallRequest["type"], clientToken?: string, scope?: "mine" | "table") => void;
+  acknowledgeAlert: (id: string, reply?: "table" | "cashier") => void;
   resolveAlert: (id: string) => void;
 
   addProduct: (p: Omit<Product, "id">) => void;
@@ -214,6 +221,8 @@ export const useStore = create<AppState>()(
           mode,
           status: "open" as const,
           items: [],
+          guests: [],
+          paid: [],
           openedAt: now(),
         },
       },
@@ -243,6 +252,43 @@ export const useStore = create<AppState>()(
       ],
     }));
     remote("table.assign", { tableId, waiter: name });
+  },
+
+  closeTable: (tableId, reason) => {
+    set((s) => {
+      const orders = { ...s.orders };
+      delete orders[tableId];
+      return {
+        orders,
+        mesas: s.mesas.map((m) =>
+          m.id === tableId
+            ? { ...m, status: "closed" as const, mode: undefined, clientToken: undefined, joinCode: undefined, waiter: undefined, waiterAt: undefined }
+            : m,
+        ),
+        drafts: { ...s.drafts, [tableId]: [] },
+        alerts: s.alerts.filter((a) => a.tableId !== tableId),
+      };
+    });
+    remote("table.close", { tableId, reason });
+  },
+
+  joinGuestLocal: (tableId, guestId, name) =>
+    set((s) => {
+      const order = s.orders[tableId];
+      if (!order) return {};
+      const others = (order.guests ?? []).filter((g) => g.id !== guestId);
+      const guest = { id: guestId, name: name || `Invitado ${others.length + 1}`, joinedAt: now() };
+      return { orders: { ...s.orders, [tableId]: { ...order, guests: [...others, guest] } } };
+    }),
+
+  assignItem: (tableId, itemId, guestId) => {
+    set((s) => {
+      const order = s.orders[tableId];
+      if (!order) return {};
+      const items = order.items.map((it) => (it.id === itemId ? { ...it, guestId: guestId || undefined } : it));
+      return { orders: { ...s.orders, [tableId]: { ...order, items } } };
+    });
+    remote("item.assign", { tableId, itemId, guestId });
   },
 
   addMesa: ({ label, zone, capacity }) => {
@@ -309,10 +355,11 @@ export const useStore = create<AppState>()(
     if (!clientAuthorized(get(), tableId, clientToken)) return;
     set((s) => {
       const current = s.drafts[tableId] ?? [];
-      const existing = current.find((c) => c.productId === productId);
-      const next = existing
-        ? current.map((c) => (c.productId === productId ? { ...c, qty: c.qty + 1 } : c))
-        : [...current, { productId, qty: 1 }];
+      const guestId = myGuestId(tableId);
+      const mine = (c: CartItem) => c.productId === productId && c.guestId === guestId;
+      const next = current.some(mine)
+        ? current.map((c) => (mine(c) ? { ...c, qty: c.qty + 1 } : c))
+        : [...current, { productId, qty: 1, guestId }];
       return { drafts: { ...s.drafts, [tableId]: next } };
     });
     remote("draft.add", { tableId, productId, token: clientToken });
@@ -322,10 +369,9 @@ export const useStore = create<AppState>()(
     if (!clientAuthorized(get(), tableId, clientToken)) return;
     set((s) => {
       const current = s.drafts[tableId] ?? [];
-      const next =
-        qty <= 0
-          ? current.filter((c) => c.productId !== productId)
-          : current.map((c) => (c.productId === productId ? { ...c, qty } : c));
+      const guestId = myGuestId(tableId);
+      const mine = (c: CartItem) => c.productId === productId && c.guestId === guestId;
+      const next = qty <= 0 ? current.filter((c) => !mine(c)) : current.map((c) => (mine(c) ? { ...c, qty } : c));
       return { drafts: { ...s.drafts, [tableId]: next } };
     });
     remote("draft.qty", { tableId, productId, qty, token: clientToken });
@@ -333,7 +379,8 @@ export const useStore = create<AppState>()(
 
   confirmRound: async (tableId, clientToken) => {
     if (!clientAuthorized(get(), tableId, clientToken)) return;
-    const draft = get().drafts[tableId] ?? [];
+    const guestId = myGuestId(tableId);
+    const draft = (get().drafts[tableId] ?? []).filter((c) => c.guestId === guestId);
     if (draft.length === 0) return;
     // El "servidor" valida precios; el frontend solo envía ids + cantidades.
     await confirmRoundMock(tableId, draft);
@@ -352,6 +399,7 @@ export const useStore = create<AppState>()(
           status: "pending" as const,
           round: 1,
           locked: true,
+          guestId,
         };
       });
       return {
@@ -359,13 +407,13 @@ export const useStore = create<AppState>()(
           ...s.orders,
           [tableId]: { ...order, items: [...order.items, ...newItems] },
         },
-        drafts: { ...s.drafts, [tableId]: [] },
+        drafts: { ...s.drafts, [tableId]: (s.drafts[tableId] ?? []).filter((c) => c.guestId !== guestId) },
       };
     });
     ws.emit("order.confirmed", { tableId });
   },
 
-  addItem: (tableId, productId) => {
+  addItem: (tableId, productId, guestId) => {
     const p = get().products.find((x) => x.id === productId)!;
     set((s) => {
       const order = s.orders[tableId];
@@ -379,6 +427,7 @@ export const useStore = create<AppState>()(
         status: "pending",
         round: 1,
         locked: true,
+        guestId: guestId || undefined,
       };
       return {
         orders: {
@@ -387,7 +436,7 @@ export const useStore = create<AppState>()(
         },
       };
     });
-    remote("item.add", { tableId, productId });
+    remote("item.add", { tableId, productId, guestId });
   },
 
   voidItem: (tableId, itemId, reason) => {
@@ -419,16 +468,15 @@ export const useStore = create<AppState>()(
     set((s) => {
       const order = s.orders[tableId];
       if (!order) return {};
+      const mark = (it: OrderItem): OrderItem =>
+        it.id === itemId ? { ...it, status: served ? "served" : "pending", servedAt: served ? now() : undefined } : it;
       return {
         orders: {
           ...s.orders,
           [tableId]: {
             ...order,
-            items: order.items.map((it) =>
-              it.id === itemId
-                ? { ...it, status: served ? ("served" as const) : ("pending" as const), servedAt: served ? now() : undefined }
-                : it,
-            ),
+            items: order.items.map(mark),
+            paidItems: order.paidItems?.map(mark),
           },
         },
         audit: served
@@ -443,15 +491,14 @@ export const useStore = create<AppState>()(
     set((s) => {
       const order = s.orders[tableId];
       if (!order) return {};
-      if (!order.items.some((it) => it.status === "pending")) return {};
+      const mark = (it: OrderItem): OrderItem => (it.status === "pending" ? { ...it, status: "served", servedAt: now() } : it);
       return {
         orders: {
           ...s.orders,
           [tableId]: {
             ...order,
-            items: order.items.map((it) =>
-              it.status === "pending" ? { ...it, status: "served" as const, servedAt: now() } : it,
-            ),
+            items: order.items.map(mark),
+            paidItems: order.paidItems?.map(mark),
           },
         },
       };
@@ -496,18 +543,23 @@ export const useStore = create<AppState>()(
     ws.emit("order.paid", { tableId, payments: full, totalMinor });
   },
 
-  callWaiter: (tableId, type, clientToken) => {
-    const call: CallRequest = { id: uid("call"), tableId, type, status: "pending", createdAt: now() };
-    set((s) => ({ alerts: [call, ...s.alerts] }));
-    remote("call.create", { tableId, type, token: clientToken });
+  callWaiter: (tableId, type, clientToken, scope = "table") => {
+    const guestId = myGuestId(tableId);
+    const guestName = get().orders[tableId]?.guests?.find((g) => g.id === guestId)?.name;
+    const call: CallRequest = { id: uid("call"), tableId, type, status: "pending", createdAt: now(), guestId, guestName, scope };
+    set((s) => ({
+      alerts: [call, ...s.alerts.filter((a) => !(a.tableId === tableId && a.type === type && a.guestId === guestId))],
+    }));
+    remote("call.create", { tableId, type, scope, token: clientToken });
     ws.emit("call.created", call);
   },
 
-  acknowledgeAlert: (id) => {
+  acknowledgeAlert: (id, reply = "table") => {
+    const by = get().session?.name;
     set((s) => ({
-      alerts: s.alerts.map((a) => (a.id === id ? { ...a, status: "acknowledged" as const } : a)),
+      alerts: s.alerts.map((a) => (a.id === id ? { ...a, status: "acknowledged" as const, reply, by } : a)),
     }));
-    remote("call.ack", { id });
+    remote("call.ack", { id, reply });
   },
 
   resolveAlert: (id) => {

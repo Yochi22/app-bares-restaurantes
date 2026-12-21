@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CheckCheck, CookingPot, Copy, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Utensils } from "lucide-react";
+import { CheckCheck, CookingPot, Copy, DoorClosed, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Utensils } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,9 +13,9 @@ import {
 import { ITEM_STATUS_LABEL, PAY_METHOD_LABEL, timeAgo } from "@/lib/labels";
 import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
 import { formatRateDate } from "@/lib/rate";
-import { publicBaseUrl } from "@/lib/sync";
+import { hasServer, publicBaseUrl, request } from "@/lib/sync";
 import { useStore } from "@/lib/store";
-import { toastDone, toastSuccess } from "@/lib/swal";
+import { toastAlert, toastDone, toastSuccess } from "@/lib/swal";
 import type { OrderItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -44,7 +44,12 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const rotateJoinCode = useStore((s) => s.rotateJoinCode);
   const assignTable = useStore((s) => s.assignTable);
   const addItem = useStore((s) => s.addItem);
+  const assignItem = useStore((s) => s.assignItem);
+  const closeTable = useStore((s) => s.closeTable);
   const products = useStore((s) => s.products);
+  /** Persona a la que se le anota lo que toma el mesero ("" = sin asignar). */
+  const [forGuest, setForGuest] = useState("");
+  const [closing, setClosing] = useState<{ tableId: string; reason: string } | null>(null);
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState("");
   const menu = useMemo(() => {
@@ -58,12 +63,15 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const mesa = tableId ? mesas.find((m) => m.id === tableId) : undefined;
   const order = mesa ? orders[mesa.id] : undefined;
   const items = order?.items ?? [];
+  const guests = order?.guests ?? [];
+  const guestTarget = guests.some((g) => g.id === forGuest) ? forGuest : "";
   const isOpen = mesa?.status === "open";
   const canManage = session?.role === "manager" || session?.role === "admin";
   const canCharge = canManage || session?.role === "cashier";
 
   const active = items.filter((i) => i.status !== "voided");
   const pending = active.filter((i) => i.status === "pending");
+  const paidPending = (order?.paidItems ?? []).filter((i) => i.status === "pending");
   const served = active.filter((i) => i.status === "served");
 
   const totalMinor = active.reduce((acc, i) => acc + i.unitPriceMinor * i.qty, 0);
@@ -81,6 +89,35 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
     }
     return [...map.entries()].sort((a, b) => a[0] - b[0]);
   }, [items]);
+
+  const people = [
+    ...guests.map((g) => ({ id: g.id, name: g.name, paid: !!g.paidAt })),
+    ...(guests.length > 0 && active.some((i) => !i.guestId) ? [{ id: "", name: "Sin asignar", paid: false }] : []),
+  ].map((g) => ({
+    ...g,
+    dueMinor: active.filter((i) => (i.guestId ?? "") === g.id).reduce((acc, i) => acc + i.unitPriceMinor * i.qty, 0),
+  }));
+
+  // Sin deuda la cierra cualquiera; con consumo, caja o gerencia y con motivo.
+  const isClosing = !!mesa && closing?.tableId === mesa.id;
+  const owes = active.length > 0;
+  const doClose = async () => {
+    if (!mesa || !closing) return;
+    const reason = closing.reason.trim();
+    if (owes && reason.length < 3) return;
+    if (hasServer()) {
+      const out = await request("table.close", { tableId: mesa.id, reason });
+      if (!out.ok) {
+        toastAlert(out.error ?? "No se pudo cerrar la mesa");
+        return;
+      }
+    } else {
+      closeTable(mesa.id, reason);
+    }
+    setClosing(null);
+    onOpenChange(false);
+    toastDone(`${mesa.label} cerrada`);
+  };
 
   const copyLink = async () => {
     if (!mesa) return;
@@ -168,7 +205,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
 
         {isOpen && (
           <div className="flex flex-wrap gap-2">
-            {pending.length > 0 && (
+            {pending.length + paidPending.length > 0 && (
               <Button
                 size="sm"
                 onClick={() => {
@@ -216,7 +253,83 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                 <UserPlus className="h-4 w-4" /> {mesa?.waiter === session.name ? "Liberar mesa" : "Asignarme"}
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              onClick={() => setClosing(isClosing ? null : { tableId: mesa!.id, reason: "" })}
+            >
+              <DoorClosed className="h-4 w-4" /> Cerrar mesa
+            </Button>
           </div>
+        )}
+
+        {isOpen && isClosing && (
+          <form
+            className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/5 p-3 text-sm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void doClose();
+            }}
+          >
+            {!owes ? (
+              <p>La mesa no debe nada. Al cerrarla, el PIN deja de servir y queda libre.</p>
+            ) : canCharge ? (
+              <>
+                <p>
+                  <strong>Quedan {formatMinor(totalMinor)} sin cobrar.</strong> Si la cierras así, el consumo se anula y queda en la
+                  auditoría a tu nombre.
+                </p>
+                <input
+                  autoFocus
+                  value={closing!.reason}
+                  onChange={(e) => setClosing({ tableId: mesa!.id, reason: e.target.value.slice(0, 60) })}
+                  placeholder="Motivo: se fueron sin pagar, cortesía…"
+                  aria-label="Motivo para cerrar sin cobrar"
+                  className="h-9 w-full rounded-md border bg-background px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </>
+            ) : (
+              <p>
+                <strong>Quedan {formatMinor(totalMinor)} por cobrar.</strong> Pide a caja que cobre: la mesa se cierra sola al pagar. Solo caja o
+                gerencia puede cerrarla sin cobro.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setClosing(null)}>
+                Volver
+              </Button>
+              {(!owes || canCharge) && (
+                <Button type="submit" size="sm" variant="destructive" disabled={owes && closing!.reason.trim().length < 3}>
+                  {owes ? "Cerrar sin cobrar" : "Cerrar mesa"}
+                </Button>
+              )}
+            </div>
+          </form>
+        )}
+
+        {isOpen && people.length > 0 && (
+          <div className="rounded-xl border p-3">
+            <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Personas · {mesa?.mode === "individual" ? "cuentas separadas" : "cuenta compartida"}
+            </p>
+            <ul className="space-y-1 text-sm">
+              {people.map((g) => (
+                <li key={g.id || "none"} className="flex justify-between gap-3">
+                  <span className="truncate">{g.name}</span>
+                  <span className={cn("font-mono", g.paid && g.dueMinor === 0 && "text-emerald-700")}>
+                    {g.paid && g.dueMinor === 0 ? "✓ pagó" : formatMinor(g.dueMinor)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {isOpen && paidPending.length > 0 && (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <strong>Pagado, falta servir:</strong> {paidPending.map((i) => `${i.qty}× ${i.name}`).join(", ")}
+          </p>
         )}
 
         {items.length === 0 ? (
@@ -268,6 +381,21 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                         >
                           {ITEM_STATUS_LABEL[item.status]}
                         </Badge>
+                        {isOpen && guests.length > 0 && item.status !== "voided" && (
+                          <select
+                            value={item.guestId ?? ""}
+                            onChange={(e) => assignItem(mesa!.id, item.id, e.target.value)}
+                            aria-label={`A quién se le cobra ${item.name}`}
+                            className="h-7 min-w-0 max-w-[9rem] flex-1 rounded-md border bg-background px-1.5 text-xs"
+                          >
+                            <option value="">Sin asignar</option>
+                            {guests.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <div className="flex items-center gap-1">
                           {isOpen && item.status !== "voided" && (
                             <Button
@@ -357,6 +485,21 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
 
         {isOpen && picking && (
           <div className="space-y-2 rounded-xl border p-3">
+            {guests.length > 0 && (
+              <select
+                value={guestTarget}
+                onChange={(e) => setForGuest(e.target.value)}
+                aria-label="Para quién es el pedido"
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
+                <option value="">Para la mesa (sin asignar)</option>
+                {guests.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    Para {g.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               autoFocus
               value={query}
@@ -369,7 +512,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                 <button
                   key={p.id}
                   onClick={() => {
-                    addItem(mesa!.id, p.id);
+                    addItem(mesa!.id, p.id, guestTarget);
                     toastSuccess(`${p.name} → ${mesa!.label}`);
                   }}
                   className="rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-emerald-50 active:scale-[0.98]"
@@ -394,7 +537,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
             </Button>
           )}
           <Button size="sm" variant="outline" onClick={() => onOpenChange(false)}>
-            Cerrar
+            Volver al salón
           </Button>
         </div>
       </DialogContent>

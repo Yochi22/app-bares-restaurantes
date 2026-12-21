@@ -58,6 +58,27 @@ export interface OrderItem {
   servedAt?: number;
   round: number;
   locked: boolean;
+  /** Persona de la mesa que lo pidió (sin valor = sin asignar). */
+  guestId?: string;
+}
+
+/** Persona sentada en la mesa: su subcuenta son los ítems con su `guestId`. */
+export interface Guest {
+  id: string;
+  name: string;
+  joinedAt: number;
+  /** Ya pagó lo suyo (se borra si vuelve a pedir). */
+  paidAt?: number;
+}
+
+/** Parte de la cuenta ya cobrada mientras la mesa sigue abierta. */
+export interface PartialPayment {
+  orderId: string;
+  at: number;
+  totalMinor: number;
+  number: string;
+  names: string[];
+  guestIds: string[];
 }
 
 export interface Order {
@@ -66,6 +87,12 @@ export interface Order {
   mode: "grupal" | "individual";
   status: "open" | "closed";
   items: OrderItem[];
+  guests?: Guest[];
+  paid?: PartialPayment[];
+  /** Ya pagado pero aún sin servir (no suma a la cuenta). */
+  paidItems?: OrderItem[];
+  /** Mesa cerrada sin cobrar: no es una venta. */
+  cancelled?: boolean;
   openedAt: number;
   payments?: Payment[];
   closedAt?: number;
@@ -75,6 +102,7 @@ export interface Order {
 export interface CartItem {
   productId: string;
   qty: number;
+  guestId?: string;
 }
 
 export type PayMethod =
@@ -116,6 +144,13 @@ export interface CallRequest {
   type: "call_waiter" | "bill_request" | "help";
   status: "pending" | "acknowledged" | "escalated" | "resolved";
   createdAt: number;
+  guestId?: string;
+  guestName?: string;
+  /** "mine" = solo la parte de esa persona; "table" = toda la mesa. */
+  scope?: "mine" | "table";
+  /** Respuesta del personal: va a la mesa o el cliente pasa por caja. */
+  reply?: "table" | "cashier";
+  by?: string;
 }
 
 export interface AuditEntry {

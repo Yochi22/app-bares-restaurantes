@@ -139,7 +139,7 @@ export default function WaiterTouchView() {
             const isOpen = m.status === "open";
             const order = orders[m.id];
             const activeItems = order?.items.filter((i) => i.status !== "voided") ?? [];
-            const pendingCount = activeItems.filter((i) => i.status === "pending").length;
+            const pendingCount = [...activeItems, ...(order?.paidItems ?? [])].filter((i) => i.status === "pending").length;
             const totalMinor = activeItems.reduce((acc, i) => acc + i.unitPriceMinor * i.qty, 0);
             return (
               <Card
@@ -216,6 +216,11 @@ export default function WaiterTouchView() {
                         </span>
                       </div>
                       <p className="num pt-1 text-2xl font-semibold">{formatMinor(totalMinor)}</p>
+                      {(order?.guests?.length ?? 0) > 0 && (
+                        <p className="truncate text-xs text-muted-foreground">
+                          {m.mode === "individual" ? "Separadas" : "Compartida"} · {order!.guests!.map((g) => (g.paidAt ? `${g.name} ✓` : g.name)).join(", ")}
+                        </p>
+                      )}
                       <p className="text-xs text-muted-foreground">
                         {activeItems.length} ítems · {pendingCount > 0 ? `${pendingCount} por servir` : "todo servido"}
                       </p>
@@ -296,15 +301,15 @@ export default function WaiterTouchView() {
               onClick={() => setMode("grupal")}
               className={cn("rounded-2xl border p-4 text-left", mode === "grupal" ? "border-primary bg-emerald-50" : "hover:bg-accent")}
             >
-              <p className="font-semibold">Grupal</p>
-              <p className="text-xs text-muted-foreground">Una cuenta compartida</p>
+              <p className="font-semibold">Compartida</p>
+              <p className="text-xs text-muted-foreground">Una cuenta que todos ven. Pueden pagar junta o por partes.</p>
             </button>
             <button
               onClick={() => setMode("individual")}
               className={cn("rounded-2xl border p-4 text-left", mode === "individual" ? "border-primary bg-emerald-50" : "hover:bg-accent")}
             >
               <p className="font-semibold">Individual</p>
-              <p className="text-xs text-muted-foreground">Subcuentas separadas</p>
+              <p className="text-xs text-muted-foreground">Cada persona ve y paga solo lo suyo.</p>
             </button>
           </div>
           <DialogFooter>

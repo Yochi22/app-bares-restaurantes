@@ -18,12 +18,20 @@ empuja cada cambio a todos los dispositivos conectados.
 ## 2. La mesa: dos estados, un token
 
 ```
-Cerrada ──(mesero abre la mesa)──► Abierta ──(caja cobra)──► Cerrada
-              nace PIN + token         la cuenta vive        PIN y token mueren
+Cerrada ──(mesero abre la mesa)──► Abierta ──(caja cobra todo, o "Cerrar mesa")──► Cerrada
+              nace PIN + token         la cuenta vive                        PIN y token mueren
 ```
 
-- **Abrir mesa** (Salón → *Activar mesa*): elige *grupal* (una cuenta) o *individual*
-  (subcuentas). Aparece un **PIN de 4 dígitos**; el mesero lo dicta en la mesa.
+- **Abrir mesa** (Salón → *Activar mesa*): elige *compartida* (todos ven la cuenta completa) o
+  *individual* (cada quien ve y paga solo lo suyo). Aparece un **PIN de 4 dígitos**; el mesero lo dicta.
+- Cada celular entra con el PIN y **su nombre**: tiene su propio carrito y lo que pide queda a su
+  nombre. El mesero puede anotar un pedido para una persona o pasar un ítem de una a otra.
+- **Cobrar por partes** (Caja): se elige a la persona (o se marcan ítems) y se cobra solo eso, con su
+  propia nota. Lo demás queda pendiente. Con *Toda la mesa* se cobra el resto y la mesa se cierra.
+  Lo pagado que falta servir sigue en “Por servir”.
+- **Cerrar mesa** (Salón → tocar la mesa → *Cerrar mesa*): si no se debe nada, la cierra cualquiera
+  del personal. Con consumo sin cobrar, solo caja o gerencia y con motivo: se anula, queda en
+  auditoría y el corte lo cuenta como anulación, no como venta.
 - El cliente escanea el **QR fijo** de la mesa, escribe el PIN y entra. El QR nunca cambia:
   lo que cambia (y muere al cobrar) es el PIN/token.
 - **Cobrar** (Caja): al cerrar la cuenta el PIN y el token se revocan. Un enlace guardado
@@ -125,6 +133,9 @@ Cliente toca "Llamar mesero" ─► pending ─(Atender)─► acknowledged ─(
   siempre en español: *Llamar al mesero*, *Pedir la cuenta*, *Necesita ayuda*.
 - **Atender** = voy en camino (el aviso sigue visible, en azul, para que no se olvide).
 - **Listo** = resuelto (desaparece).
+- *Pedir la cuenta* tiene dos respuestas: **Voy a la mesa** o **Que pase por caja**. El cliente la ve
+  al momento en su celular (y vibra, si el teléfono lo permite). El aviso dice quién la pidió y si es
+  *solo su parte* o *toda la mesa*.
 - Al cobrar la mesa, sus avisos se borran solos.
 - El servidor evita repetidos: si la mesa ya tiene un aviso pendiente del mismo tipo, no
   crea otro (nada de 20 campanitas por tocar dos veces).
@@ -164,4 +175,4 @@ Cliente toca "Llamar mesero" ─► pending ─(Atender)─► acknowledged ─(
   reporte de ventas, pero no hay cuadre de caja ciego todavía).
 - Impresión térmica de la comanda (la comanda se ve en pantalla).
 - Aviso sonoro **en el celular del cliente** (suena en las pantallas del personal).
-- División de una cuenta grupal en subcuentas cobrables por separado.
+- Dividir **un mismo ítem** entre varias personas (una botella entre tres): hoy se le asigna a una.

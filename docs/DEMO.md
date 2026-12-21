@@ -111,7 +111,6 @@ pides credenciales.
 - La tasa BCV **la escribe gerencia a mano** (no hay cotización automática todavía); queda
   registrado quién la cargó y cuándo, y cada pago en Bs. guarda la tasa usada.
 - El menú del cliente sigue en USD: la conversión a bolívares se ve en Caja, la cuenta y el ticket.
-- División de cuenta "individual": hoy es solo etiqueta.
 - La campanita suena en las pantallas del personal (Salón, Caja, Gerencia), no en el celular del
   cliente.
 - Impresión térmica ESC/POS y factura fiscal SENIAT: no implementadas.

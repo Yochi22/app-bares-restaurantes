@@ -7,6 +7,7 @@
 
 import { bindRemote, useStore } from "./store";
 import { offlineQueue } from "./offline";
+import { guestKey, newGuestKey } from "./guest";
 import type { CallRequest, CartItem, Category, FiscalInfo, FxRate, Mesa, Order, AuditEntry, PrinterStatus, Product, Role, Settings, ZReport } from "./types";
 
 const API_KEY = "barralan-api";
@@ -164,7 +165,10 @@ function clearClientSession(): void {
 function authQuery(): string {
   if (staffToken()) return "";
   const client = clientSession();
-  if (client) return `?m=${encodeURIComponent(client.tableId)}&t=${encodeURIComponent(client.token)}`;
+  if (client) {
+    const guest = guestKey(client.tableId);
+    return `?m=${encodeURIComponent(client.tableId)}&t=${encodeURIComponent(client.token)}${guest ? `&g=${encodeURIComponent(guest)}` : ""}`;
+  }
   return "";
 }
 
@@ -271,7 +275,12 @@ async function postCommand(
   const res = await fetch(apiUrl("/api/cmd"), {
     method: "POST",
     headers: { "content-type": "application/json", ...(token ? { "x-staff-token": token } : {}) },
-    body: JSON.stringify({ type, payload, eventId }),
+    // Los comandos de cliente (llevan token de mesa) van firmados por la persona.
+    body: JSON.stringify({
+      type,
+      payload: payload.token ? { ...payload, guest: guestKey(String(payload.tableId)) || undefined } : payload,
+      eventId,
+    }),
   });
   const json = (await res.json()) as { ok: boolean; error?: string; state?: Snapshot };
   return { status: res.status, ...json };
@@ -300,6 +309,7 @@ export async function resync(): Promise<void> {
 const QUEUEABLE = new Set([
   "table.activate",
   "table.assign",
+  "item.assign",
   "item.add",
   "item.void",
   "item.serve",
@@ -477,6 +487,30 @@ export async function joinTableRemote(ref: string, code: string): Promise<JoinRe
     return result;
   } catch {
     return { ok: false, error: "sin conexión con el servidor" };
+  }
+}
+
+/** Entra a la mesa con un nombre: desde aquí este celular tiene su propia cuenta. */
+export async function joinAsGuest(tableId: string, token: string, name: string, known: boolean): Promise<CommandResult> {
+  // Clave nueva en cada visita; si la persona ya está en la mesa, conserva la suya.
+  if (!known) newGuestKey(tableId);
+  const out = await command("guest.join", { tableId, token, name });
+  if (out.ok) void connect(); // el push pasa a mostrar la cuenta de esta persona
+  return out;
+}
+
+/** Entrar por enlace (?k=token) equivale a haber escrito el PIN en este celular. */
+export async function adoptTableLink(tableId: string, token: string): Promise<void> {
+  if (!server || staffToken()) return;
+  try {
+    const res = await fetch(`${base}/api/state?m=${encodeURIComponent(tableId)}&t=${encodeURIComponent(token)}`, { cache: "no-store" });
+    const snap = (await res.json()) as Snapshot;
+    if (snap.viewerTable !== tableId) return; // enlace de una visita anterior
+    saveClientSession(tableId, token);
+    await connect();
+    await resync();
+  } catch {
+    /* sin conexión: queda la entrada con PIN */
   }
 }
 

@@ -158,9 +158,12 @@ export function shiftReport(state, fromAt, toAt) {
   const numbers = { nota_consumo: [], factura: [] };
   const fiscalPending = [];
 
+  // Una mesa cerrada sin cobrar no es una venta: solo suma a las anulaciones.
+  const tickets = orders.filter((o) => !o.cancelled).length;
+
   for (const o of orders) {
     const doc = o.document;
-    const gross = doc?.grossMinor ?? grossOf(o);
+    const gross = o.cancelled ? 0 : (doc?.grossMinor ?? grossOf(o));
     totals.grossMinor += gross;
     totals.igtfMinor += doc?.igtfMinor ?? 0;
     totals.ivaMinor += doc?.ivaMinor ?? 0;
@@ -190,11 +193,11 @@ export function shiftReport(state, fromAt, toAt) {
   return {
     fromAt,
     toAt,
-    tickets: orders.length,
+    tickets,
     ...totals,
     totalMinor: totals.grossMinor + totals.igtfMinor,
     paidMinor: paidUsd,
-    averageMinor: orders.length ? Math.round(totals.grossMinor / orders.length) : 0,
+    averageMinor: tickets ? Math.round(totals.grossMinor / tickets) : 0,
     byMethod,
     voids,
     rates: [...rates].sort((a, b) => a - b),

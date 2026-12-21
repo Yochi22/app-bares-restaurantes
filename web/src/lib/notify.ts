@@ -39,7 +39,8 @@ export function useAlertNotifications(): void {
     playChime("alert");
     fresh.slice(0, 3).forEach((a) => {
       const label = mesas.find((m) => m.id === a.tableId)?.label ?? "Una mesa";
-      toastAlert(`${label}: ${ALERT_LABEL[a.type]}`);
+      const who = a.guestName && a.scope !== "table" ? ` · ${a.guestName}` : "";
+      toastAlert(`${label}${who}: ${ALERT_LABEL[a.type]}`);
     });
   }, [alerts, mesas]);
 }

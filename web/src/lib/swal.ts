@@ -26,18 +26,22 @@ const toastBase = {
   customClass: { popup: "font-sans rounded-lg !shadow-xl", title: "!text-sm !font-semibold" },
 };
 
+// `titleText` y no `title`: SweetAlert2 interpreta `title` como HTML, y aquí entran
+// nombres escritos por clientes y personal.
 export function toastSuccess(title: string) {
-  return swal.fire({ icon: "success", title, timer: 1800, showConfirmButton: false });
+  // Toast y no modal: un modal encima de un diálogo que se cierra bloqueaba los
+  // toques casi 2 s y dejaba la app con aria-hidden (invisible a lectores de pantalla).
+  return Swal.fire({ ...toastBase, icon: "success", titleText: title, timer: 1800 });
 }
 
 /** Confirmación breve que no tapa la pantalla (servir un ítem, por ejemplo). */
 export function toastDone(title: string) {
-  return Swal.fire({ ...toastBase, icon: "success", title, timer: 1500 });
+  return Swal.fire({ ...toastBase, icon: "success", titleText: title, timer: 1500 });
 }
 
 /** Aviso no bloqueante para eventos del salón (mesa que llama, pedido nuevo…). */
 export function toastAlert(title: string) {
-  return Swal.fire({ ...toastBase, iconColor: "#f5b544", icon: "warning", title, timer: 4000, timerProgressBar: true });
+  return Swal.fire({ ...toastBase, iconColor: "#f5b544", icon: "warning", titleText: title, timer: 4000, timerProgressBar: true });
 }
 
 export function confirmDialog(
@@ -47,7 +51,7 @@ export function confirmDialog(
   cancelText = "Cancelar",
 ) {
   return swal.fire({
-    title,
+    titleText: title,
     text,
     icon: "question",
     showCancelButton: true,

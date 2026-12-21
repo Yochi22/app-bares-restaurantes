@@ -25,7 +25,6 @@ Lo que todavía falta:
 - Backend Rust/Tauri: `src-tauri/src/server/api/` y `src-tauri/src/server/ws/` siguen vacíos. El
   piloto usa el servidor Node; el `.exe` con servidor embebido es el paso siguiente (misma API, ver
   sección 9).
-- División de cuenta real ("individual"): sigue siendo solo etiqueta.
 - Impresión térmica ESC/POS y envío de factura por WhatsApp: no implementados.
 
 Diferencia clave respecto a versiones anteriores: **ya hay sincronización real entre dispositivos**

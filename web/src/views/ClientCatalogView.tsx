@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   ShoppingBag,
   Store,
+  Users,
   UtensilsCrossed,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -30,8 +31,10 @@ import { ProductThumb } from "@/components/ProductThumb";
 import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
 import { useStore } from "@/lib/store";
 import { useBusinessName } from "@/lib/branding";
-import { getServerInfo, joinTableRemote, resync } from "@/lib/sync";
-import { toastSuccess } from "@/lib/swal";
+import { myGuestId, newGuestKey, savedGuestName, saveGuestName } from "@/lib/guest";
+import { adoptTableLink, getServerInfo, joinAsGuest, joinTableRemote, resync } from "@/lib/sync";
+import { toastAlert, toastSuccess } from "@/lib/swal";
+import type { CallRequest } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export default function ClientCatalogView() {
@@ -65,13 +68,20 @@ export default function ClientCatalogView() {
     // que este dispositivo ya validó con el PIN.
     return tokenParam || stored;
   }, [tokenParam, mesa?.clientToken, tableId]);
-  const draft = useStore((s) => s.drafts[tableId]) ?? [];
   const order = useStore((s) => s.orders[tableId]);
+  const guests = order?.guests ?? [];
+  const guestId = myGuestId(tableId);
+  const me = guests.find((g) => g.id === guestId);
+  const allDrafts = useStore((s) => s.drafts[tableId]) ?? [];
+  // Cada celular tiene su carrito: lo que otro está eligiendo no aparece aquí.
+  const draft = allDrafts.filter((c) => c.guestId === me?.id);
+  const alerts = useStore((s) => s.alerts);
   const addToDraft = useStore((s) => s.addToDraft);
   const setDraftQty = useStore((s) => s.setDraftQty);
   const confirmRound = useStore((s) => s.confirmRound);
   const callWaiter = useStore((s) => s.callWaiter);
   const joinTable = useStore((s) => s.joinTable);
+  const joinGuestLocal = useStore((s) => s.joinGuestLocal);
 
   const [cat, setCat] = useState("all");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -79,6 +89,9 @@ export default function ClientCatalogView() {
   const [showAll, setShowAll] = useState(false);
   const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState("");
+  const [name, setName] = useState(savedGuestName);
+  const [entering, setEntering] = useState(false);
+  const [billOpen, setBillOpen] = useState(false);
 
   // Con servidor manda lo que él validó (`viewerTable`); en modo local se
   // compara contra el token de la mesa.
@@ -86,6 +99,18 @@ export default function ClientCatalogView() {
     !!mesa &&
     mesa.status === "open" &&
     (viewerTable === mesa.id || (!!token && !!mesa.clientToken && token === mesa.clientToken));
+
+  const canOrder = authorized && !!me;
+  const individual = mesa?.mode === "individual";
+
+  // Quien abre el enlace que le pasó el mesero entra sin escribir el PIN.
+  useEffect(() => {
+    if (!authorized && tokenParam && mesa?.status === "open") void adoptTableLink(mesa.id, tokenParam);
+  }, [authorized, tokenParam, mesa?.id, mesa?.status]);
+
+  // Para despedir a quien acaba de pagar en vez de decirle "mesa cerrada".
+  const wasSeated = useRef(false);
+  if (canOrder) wasSeated.current = true;
 
   const visibleProducts = products.filter((p) => p.active !== false && p.available !== false);
   const filtered = cat === "all" ? visibleProducts : visibleProducts.filter((p) => p.categoryId === cat);
@@ -97,9 +122,37 @@ export default function ClientCatalogView() {
   const draftTotal = draftLines.reduce((a, l) => a + l.product.priceMinor * l.qty, 0);
 
   const confirmed = useMemo(
-    () => (order?.items ?? []).filter((i) => i.status !== "voided"),
-    [order],
+    () =>
+      (order?.items ?? []).filter(
+        (i) => i.status !== "voided" && (!individual || !i.guestId || i.guestId === me?.id),
+      ),
+    [order, individual, me?.id],
   );
+  const mineTotal = confirmed.filter((i) => i.guestId && i.guestId === me?.id).reduce((a, i) => a + i.unitPriceMinor * i.qty, 0);
+  const paidParts = (order?.paid ?? []).filter((x) => !individual || (me && x.guestIds.includes(me.id)));
+  const onTheWay = (order?.paidItems ?? []).filter((i) => i.status === "pending" && i.guestId === me?.id);
+  const people = guests
+    .map((g) => ({
+      ...g,
+      totalMinor: confirmed.filter((i) => i.guestId === g.id).reduce((a, i) => a + i.unitPriceMinor * i.qty, 0),
+    }))
+    .filter((g) => g.totalMinor > 0);
+
+  const myAlerts = alerts.filter(
+    (a) =>
+      a.tableId === tableId &&
+      (a.status === "pending" || a.status === "acknowledged") &&
+      (!a.guestId || a.scope === "table" || a.guestId === me?.id),
+  );
+  const billCall = myAlerts.find((a) => a.type === "bill_request");
+  const waiterCall = myAlerts.find((a) => a.type === "call_waiter");
+  // Vibra cuando el mesero o la caja responden.
+  const replies = myAlerts.filter((a) => a.status === "acknowledged").map((a) => a.id).join();
+  const lastReplies = useRef(replies);
+  useEffect(() => {
+    if (replies && replies !== lastReplies.current) navigator.vibrate?.([120, 80, 120]);
+    lastReplies.current = replies;
+  }, [replies]);
   const confirmedTotal = confirmed.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0);
   const confirmedCount = confirmed.reduce((a, i) => a + i.qty, 0);
   // Lo mismo pedido en varias rondas se muestra en una sola línea.
@@ -118,6 +171,16 @@ export default function ClientCatalogView() {
   const BILL_PREVIEW = 4;
   const visibleBill = showAll ? billLines : billLines.slice(0, BILL_PREVIEW);
 
+  if (wasSeated.current && (!mesa || mesa.status !== "open" || (!authorized && getServerInfo()))) {
+    return (
+      <CenteredCard
+        icon={<Check className="h-7 w-7" />}
+        title="Cuenta cerrada"
+        text="¡Gracias por tu visita! Si quieres seguir pidiendo, avísale a tu mesero."
+      />
+    );
+  }
+
   if (!mesa || mesa.status !== "open") {
     return (
       <CenteredCard
@@ -127,6 +190,19 @@ export default function ClientCatalogView() {
       />
     );
   }
+
+  /** Abre la cuenta de esta persona dentro de la mesa. */
+  const enterAs = async (tableToken: string) => {
+    const clean = name.trim();
+    saveGuestName(clean);
+    if (!getServerInfo()) {
+      joinGuestLocal(mesa.id, newGuestKey(mesa.id).split(".")[0], clean);
+      return;
+    }
+    const known = (useStore.getState().orders[mesa.id]?.guests ?? []).some((g) => g.id === myGuestId(mesa.id));
+    const out = await joinAsGuest(mesa.id, tableToken, clean, known);
+    if (!out.ok) toastAlert(out.error ?? "No se pudo entrar a la mesa");
+  };
 
   const doJoin = async () => {
     let joined: string | null = null;
@@ -153,7 +229,33 @@ export default function ClientCatalogView() {
     } catch {
       // Sin almacenamiento: el enlace con token seguirá sirviendo.
     }
+    await enterAs(joined);
     navigate(`/m/${mesaId}?k=${joined}`, { replace: true });
+  };
+
+  const guarded = async (fn: () => Promise<void>) => {
+    if (entering) return;
+    setEntering(true);
+    try {
+      await fn();
+    } finally {
+      setEntering(false);
+    }
+  };
+
+  const askBill = (scope: "mine" | "table") => {
+    callWaiter(mesa.id, "bill_request", token, scope);
+    setBillOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const onBill = () => {
+    if (confirmedTotal === 0) return toastAlert("Todavía no hay nada que cobrar");
+    if (individual) {
+      return mineTotal > 0 ? askBill("mine") : toastAlert("Todavía no has pedido nada");
+    }
+    // Con varias personas en la mesa se pregunta qué parte se quiere pagar.
+    if (guests.length > 1 && mineTotal > 0 && mineTotal < confirmedTotal) return setBillOpen(true);
+    askBill("table");
   };
 
   const qtyOf = (productId: string) => draft.find((c) => c.productId === productId)?.qty ?? 0;
@@ -181,8 +283,8 @@ export default function ClientCatalogView() {
             </p>
             <h1 className="display mt-1 truncate text-[1.75rem]">{mesa.label}</h1>
           </div>
-          <span className="num shrink-0 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground">
-            {authorized ? "CUENTA ABIERTA" : "SOLO LECTURA"}
+          <span className="num max-w-[45%] shrink-0 truncate rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground">
+            {!authorized ? "SOLO LECTURA" : me ? me.name : "CUENTA ABIERTA"}
           </span>
         </div>
         <div className="mx-auto flex max-w-3xl gap-5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -208,7 +310,8 @@ export default function ClientCatalogView() {
                 </p>
               </div>
             </div>
-            <div className="mt-3 flex items-center gap-2">
+            <NameInput value={name} onChange={setName} className="mt-3" />
+            <div className="mt-2 flex items-center gap-2">
               <input
                 value={pin}
                 onChange={(e) => {
@@ -221,7 +324,7 @@ export default function ClientCatalogView() {
                 aria-label="PIN de la mesa"
                 className="num h-12 w-32 rounded-lg border-0 bg-white/10 px-3 text-center text-xl tracking-[0.45em] text-white placeholder:text-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
-              <Button variant="brand" className="h-12 flex-1" onClick={doJoin} disabled={pin.length < 4}>
+              <Button variant="brand" className="h-12 flex-1" onClick={() => void guarded(doJoin)} disabled={pin.length < 4 || entering}>
                 Entrar a la mesa
               </Button>
             </div>
@@ -232,10 +335,51 @@ export default function ClientCatalogView() {
           </section>
         )}
 
+        {authorized && !me && (
+          <section className="rounded-xl bg-primary p-5 text-primary-foreground">
+            <p className="flex items-center gap-2 text-base font-bold">
+              <Users className="h-5 w-5 text-brand" /> ¿A nombre de quién pedimos?
+            </p>
+            <p className="mt-0.5 text-sm text-white/60">
+              {individual ? "Cada persona tiene su propia cuenta en esta mesa." : "Así se sabe qué pidió cada quien si dividen la cuenta."}
+            </p>
+            <div className="mt-3 flex items-center gap-2">
+              <NameInput value={name} onChange={setName} className="flex-1" />
+              <Button variant="brand" className="h-12" disabled={entering} onClick={() => void guarded(() => enterAs(token))}>
+                Entrar
+              </Button>
+            </div>
+          </section>
+        )}
+
+        {authorized && billCall && (
+          <CallStatus call={billCall} amount={formatMinor(billCall.scope === "mine" ? mineTotal : confirmedTotal)} mine={billCall.scope === "mine"} />
+        )}
+        {authorized && waiterCall && <CallStatus call={waiterCall} />}
+
+        {authorized && paidParts.length > 0 && (
+          <ul className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900" aria-live="polite">
+            {paidParts.map((x) => (
+              <li key={x.orderId} className="flex items-baseline justify-between gap-3">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Check className="h-4 w-4 shrink-0" />
+                  {me && x.guestIds.includes(me.id) ? "Tu parte está pagada. ¡Gracias!" : `${x.names.join(", ") || "Una parte"} ya pagó`}
+                </span>
+                <span className="num">{formatMinor(x.totalMinor)}</span>
+              </li>
+            ))}
+            {onTheWay.length > 0 && (
+              <li className="text-xs opacity-75">Todavía por llegar: {onTheWay.map((i) => `${i.qty}× ${i.name}`).join(", ")}</li>
+            )}
+          </ul>
+        )}
+
         {confirmed.length > 0 && (
           <section className="ticket rounded-t-lg border-x border-t px-4 pt-4 shadow-sm">
             <div className="flex items-baseline justify-between">
-              <h2 className="eyebrow">Tu cuenta · {confirmedCount} ítems</h2>
+              <h2 className="eyebrow">
+                {individual || guests.length < 2 ? "Tu cuenta" : "Cuenta de la mesa"} · {confirmedCount} {confirmedCount === 1 ? "ítem" : "ítems"}
+              </h2>
               <span className="num text-xs text-muted-foreground">{mesa.stationId}</span>
             </div>
             <ul className="mt-3 space-y-2">
@@ -268,8 +412,24 @@ export default function ClientCatalogView() {
                 <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", showAll && "rotate-180")} />
               </button>
             )}
+            {!individual && guests.length > 1 && people.length > 0 && (
+              <ul className="rule-dashed mt-3 space-y-1 pt-3 text-xs text-muted-foreground">
+                {people.map((g) => (
+                  <li key={g.id} className="flex justify-between">
+                    <span className={cn(g.id === me?.id && "font-semibold text-foreground")}>
+                      {g.name}
+                      {g.id === me?.id ? " (tú)" : ""}
+                    </span>
+                    <span className="num">{formatMinor(g.totalMinor)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {individual && confirmed.some((i) => !i.guestId) && (
+              <p className="mt-3 text-xs text-amber-700">Incluye pedidos de la mesa sin asignar. Dile al mesero de quién son.</p>
+            )}
             <div className="rule-dashed mt-3 flex items-baseline justify-between pt-3">
-              <span className="text-sm font-semibold">Total</span>
+              <span className="text-sm font-semibold">{(order?.paid?.length ?? 0) > 0 && !individual ? "Falta por pagar" : "Total"}</span>
               <span className="num text-right text-xl font-semibold">
                 {formatMinor(confirmedTotal)}
                 {rateMicro && <span className="block text-sm font-normal text-muted-foreground">{bs(confirmedTotal)}</span>}
@@ -278,27 +438,25 @@ export default function ClientCatalogView() {
           </section>
         )}
 
-        {authorized && (
+        {canOrder && (
           <div className="grid grid-cols-2 gap-2">
             <Button
               variant="outline"
               className="h-12"
-              onClick={() => {
-                callWaiter(mesa.id, "call_waiter", token);
-                toastSuccess("Mesero avisado");
-              }}
+              disabled={waiterCall?.status === "pending"}
+              onClick={() => callWaiter(mesa.id, "call_waiter", token)}
             >
-              <BellRing className="h-4 w-4" /> Llamar mesero
+              <BellRing className="h-4 w-4" />{" "}
+              {!waiterCall ? "Llamar mesero" : waiterCall.status === "pending" ? "Mesero avisado" : "Llamar otra vez"}
             </Button>
             <Button
               variant="outline"
               className="h-12"
-              onClick={() => {
-                callWaiter(mesa.id, "bill_request", token);
-                toastSuccess("Cuenta solicitada");
-              }}
+              disabled={billCall?.status === "pending"}
+              onClick={onBill}
             >
-              <ReceiptText className="h-4 w-4" /> Pedir cuenta
+              <ReceiptText className="h-4 w-4" />{" "}
+              {!billCall ? "Pedir cuenta" : billCall.status === "pending" ? "Cuenta pedida" : "Pedir otra vez"}
             </Button>
           </div>
         )}
@@ -331,7 +489,7 @@ export default function ClientCatalogView() {
                       {rateMicro && <span className="ml-2 text-xs font-normal text-muted-foreground">{bs(p.priceMinor)}</span>}
                     </p>
                   </div>
-                  {!authorized ? null : qty === 0 ? (
+                  {!canOrder ? null : qty === 0 ? (
                     <Button
                       size="icon"
                       variant="outline"
@@ -368,12 +526,12 @@ export default function ClientCatalogView() {
       </main>
       <div className="fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-background via-background/95 to-transparent pt-4">
         <div className="mx-auto max-w-3xl px-4 py-3">
-          {authorized && draftCount > 0 && (
+          {canOrder && draftCount > 0 && (
             <p className="mx-auto mb-2 flex w-fit items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 shadow-sm">
               <Info className="h-3.5 w-3.5" /> Tu pedido todavía no se ha enviado
             </p>
           )}
-          {authorized ? (
+          {canOrder ? (
             <button
               onClick={() => setSheetOpen(true)}
               disabled={draftCount === 0}
@@ -400,13 +558,14 @@ export default function ClientCatalogView() {
             </button>
           ) : (
             <div className="flex items-center justify-center gap-2 rounded-full border bg-card py-3 text-sm text-muted-foreground">
-              <Lock className="h-4 w-4" /> Con el PIN de la mesa puedes pedir desde aquí
+              <Lock className="h-4 w-4" />{" "}
+              {authorized ? "Escribe tu nombre para empezar a pedir" : "Con el PIN de la mesa puedes pedir desde aquí"}
             </div>
           )}
         </div>
       </div>
 
-      <Dialog open={sheetOpen && authorized} onOpenChange={setSheetOpen}>
+      <Dialog open={sheetOpen && canOrder} onOpenChange={setSheetOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Tu pedido</DialogTitle>
@@ -462,7 +621,92 @@ export default function ClientCatalogView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={billOpen && canOrder} onOpenChange={setBillOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>¿Qué quieres pagar?</DialogTitle>
+            <DialogDescription>Si pagas solo lo tuyo, la cuenta de los demás sigue abierta.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {([
+              ["mine", "Solo lo mío", mineTotal],
+              ["table", "Toda la mesa", confirmedTotal],
+            ] as const).map(([scope, label, amount]) => (
+              <button
+                key={scope}
+                onClick={() => askBill(scope)}
+                className="flex w-full items-center justify-between rounded-xl border p-4 text-left transition-colors hover:bg-accent active:scale-[0.99]"
+              >
+                <span className="font-semibold">{label}</span>
+                <span className="num text-right text-lg font-semibold">
+                  {formatMinor(amount)}
+                  {rateMicro && <span className="block text-xs font-normal text-muted-foreground">{bs(amount)}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+function NameInput({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
+  return (
+    <input
+      value={value}
+      onChange={(e) => onChange(e.target.value.slice(0, 24))}
+      autoComplete="given-name"
+      placeholder="Tu nombre"
+      aria-label="Tu nombre"
+      className={cn(
+        "h-12 w-full rounded-lg border-0 bg-white/10 px-3 text-base text-white placeholder:text-white/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+        className,
+      )}
+    />
+  );
+}
+
+/** Qué pasó con lo que pidió el cliente: avisado → el mesero viene / pasa por caja. */
+function CallStatus({ call, amount, mine }: { call: CallRequest; amount?: string; mine?: boolean }) {
+  const answered = call.status === "acknowledged";
+  const isBill = call.type === "bill_request";
+  const who = call.by || "Tu mesero";
+  const title = !answered
+    ? isBill
+      ? "Cuenta pedida"
+      : "Mesero avisado"
+    : call.reply === "cashier"
+      ? "Ya puedes pasar por caja"
+      : `${who} va para tu mesa`;
+  const text = !answered
+    ? isBill
+      ? "Avisamos al mesero y a la caja. Aquí te decimos en cuanto respondan."
+      : "Aquí te decimos en cuanto responda."
+    : isBill
+      ? "Ten a mano tu forma de pago."
+      : "Ya vio tu llamado.";
+  return (
+    <section
+      role="status"
+      className={cn(
+        "flex items-start gap-3 rounded-xl border p-4",
+        answered ? "border-emerald-300 bg-emerald-50 text-emerald-950" : "border-amber-300 bg-amber-50 text-amber-950",
+      )}
+    >
+      {isBill ? <ReceiptText className="mt-0.5 h-5 w-5 shrink-0" /> : <BellRing className="mt-0.5 h-5 w-5 shrink-0" />}
+      <div className="min-w-0 flex-1">
+        <p className="font-bold">{title}</p>
+        <p className="text-sm opacity-75">{text}</p>
+      </div>
+      {amount && (
+        <p className="num shrink-0 text-right font-semibold">
+          {amount}
+          <span className="block text-[11px] font-normal opacity-70">{mine ? "solo lo tuyo" : "toda la mesa"}</span>
+        </p>
+      )}
+    </section>
   );
 }
 

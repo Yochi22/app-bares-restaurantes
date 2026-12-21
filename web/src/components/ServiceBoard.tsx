@@ -20,9 +20,11 @@ export function ServiceBoard({ className }: { className?: string }) {
   const rows = mesas
     .filter((m) => m.status === "open")
     .map((m) => {
-      const items = orders[m.id]?.items ?? [];
+      // Lo que ya se pagó y no ha salido también hay que llevarlo.
+      const items = [...(orders[m.id]?.items ?? []), ...(orders[m.id]?.paidItems ?? [])];
       return {
         mesa: m,
+        nameOf: (id?: string) => orders[m.id]?.guests?.find((g) => g.id === id)?.name,
         pending: items.filter((i) => i.status === "pending"),
         served: items.filter((i) => i.status === "served"),
       };
@@ -49,7 +51,7 @@ export function ServiceBoard({ className }: { className?: string }) {
         </Card>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {rows.map(({ mesa, pending, served }) => (
+          {rows.map(({ mesa, nameOf, pending, served }) => (
             <Card key={mesa.id} className="border-emerald-200">
               <CardContent className="space-y-2 p-4">
                 <div className="flex items-center justify-between gap-2">
@@ -62,7 +64,9 @@ export function ServiceBoard({ className }: { className?: string }) {
                     <li key={item.id} className="flex items-center justify-between gap-2 rounded-lg border bg-card px-2 py-1.5">
                       <span className="min-w-0 text-sm">
                         <span className="font-mono text-xs text-muted-foreground">{item.qty}×</span> {item.name}
-                        <span className="ml-1 text-[11px] text-muted-foreground">ronda {item.round}</span>
+                        <span className="ml-1 text-[11px] text-muted-foreground">
+                          {nameOf(item.guestId) ? `para ${nameOf(item.guestId)}` : `ronda ${item.round}`}
+                        </span>
                       </span>
                       <Button
                         size="sm"
