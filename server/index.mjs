@@ -27,6 +27,7 @@ import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, grossOf, igtfFor,
 import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
 import { issueFiscal, validateProfile } from "./fiscal.mjs";
 import { listBackups, prune, snapshot } from "./backup.mjs";
+import { mergeAll, mergeShares, splitItem } from "./shares.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -581,8 +582,11 @@ function guestIdOf(s, tableId, parts) {
   return parts && s.guestKeys?.[tableId]?.[parts.id] === parts.hash ? parts.id : null;
 }
 
-const cleanGuestName = (value) =>
-  String(value ?? "").replace(/[\p{C}<>]/gu, "").replace(/\s+/g, " ").trim().slice(0, 24);
+// Sin caracteres de control: estos textos van a la pantalla y a la impresora.
+const cleanText = (value, max) => String(value ?? "").replace(/[\p{C}<>]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+const cleanGuestName = (value) => cleanText(value, 24);
+/** Nota para cocina: "sin cebolla", "término medio". */
+const cleanNote = (value) => cleanText(value, 80) || undefined;
 
 /** Persona que manda un comando de cliente. En mesas individuales es obligatoria. */
 function clientGuest(s, mesa, p) {
@@ -602,6 +606,49 @@ function staffGuest(order, guestId) {
 /** Si alguien que ya pagó vuelve a pedir, su cuenta queda abierta otra vez. */
 const reopenGuest = (order, guestId) =>
   (order.guests ?? []).map((g) => (g.id === guestId ? { ...g, paidAt: undefined } : g));
+
+const MAX_PARTS = 20;
+
+/**
+ * Personas entre las que se divide: las elegidas más `extra` sin celular, que
+ * se crean como "Persona N" para poder cobrarles su parte.
+ */
+function splitAmong(order, p) {
+  const ids = [...new Set((Array.isArray(p.guestIds) ? p.guestIds : []).slice(0, MAX_GUESTS).map(String))].map((id) => staffGuest(order, id));
+  const extra = Math.round(Number(p.extra ?? 0));
+  if (!Number.isFinite(extra) || extra < 0 || ids.length + extra > MAX_PARTS) throw new Error(`se puede dividir entre 2 y ${MAX_PARTS} personas`);
+  if (ids.length + extra < 2) throw new Error("elige al menos dos personas");
+  const guests = [...(order.guests ?? [])];
+  if (guests.length + extra > MAX_GUESTS) throw new Error("la mesa ya tiene demasiadas personas");
+  const taken = new Set(guests.map((g) => g.name.toLowerCase()));
+  for (let i = 0, n = 1; i < extra; n++) {
+    if (taken.has(`persona ${n}`)) continue;
+    const id = `g-${randomBytes(5).toString("hex")}`;
+    guests.push({ id, name: `Persona ${n}`, joinedAt: now(), extra: true });
+    ids.push(id);
+    i++;
+  }
+  return { ids, guests: guests.map((g) => (ids.includes(g.id) ? { ...g, paidAt: undefined } : g)) };
+}
+
+/** Las "Persona N" que se quedaron sin nada a su nombre sobran. */
+const dropEmptyExtras = (order) => ({
+  ...order,
+  guests: (order.guests ?? []).filter((g) => !g.extra || g.paidAt || order.items.some((it) => it.guestId === g.id)),
+});
+
+/** Divide un ítem vivo entre personas. Si ya estaba dividido, primero se junta. */
+function divideItem(order, item, p, staff) {
+  const items = item.share ? mergeShares(order.items, item.share.id) : order.items;
+  const whole = item.share ? items.find((it) => it.id === item.share.itemId) : item;
+  const { ids, guests } = splitAmong(order, p);
+  if (whole.unitPriceMinor * whole.qty < ids.length) throw new Error("el monto es muy pequeño para dividirlo");
+  return dropEmptyExtras({
+    ...order,
+    guests,
+    items: items.flatMap((it) => (it.id === whole.id ? splitItem(it, ids, { uid, staff }) : [it])),
+  });
+}
 
 const guestNames = (order, items) => {
   const ids = new Set(items.map((it) => it.guestId).filter(Boolean));
@@ -882,6 +929,7 @@ const handlers = {
         round,
         locked: true,
         guestId,
+        note: cleanNote(p.notes && Object.hasOwn(p.notes, product.id) ? p.notes[product.id] : ""),
       };
     });
     const next = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, ...items] };
@@ -910,6 +958,7 @@ const handlers = {
       round,
       locked: true,
       guestId,
+      note: cleanNote(p.note),
     };
     s.orders[mesa.id] = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, item] };
     queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items: [item], waiter: mesa.waiter, guest: guestNames(order, [item])[0], at: now() }));
@@ -934,6 +983,92 @@ const handlers = {
     audit(s, `item.pasar (${item.qty}× ${item.name} → ${name})`, actor, "order_item");
   },
 
+  /** Divide un ítem entre varias personas (lo hace el personal). */
+  "item.split": (s, p, actor) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    const order = requireOrder(s, mesa);
+    const item = order.items.find((it) => it.id === String(p.itemId ?? ""));
+    if (!item || item.status === "voided") throw new Error("ítem no encontrado");
+    s.orders[mesa.id] = divideItem(order, item, p, true);
+    audit(s, `item.dividir (${item.name})`, actor, "order_item");
+  },
+
+  /** Vuelve a juntar un ítem dividido: queda a nombre de quien lo pidió. */
+  "item.unsplit": (s, p, actor) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    const order = requireOrder(s, mesa);
+    const part = order.items.find((it) => it.share?.id === String(p.shareId ?? ""));
+    s.orders[mesa.id] = dropEmptyExtras({ ...order, items: mergeShares(order.items, String(p.shareId ?? "")) });
+    audit(s, `item.juntar (${part.name})`, actor, "order_item");
+  },
+
+  /** Divide TODA la cuenta pendiente en partes iguales. */
+  "order.split": (s, p, actor) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    const order = requireOrder(s, mesa);
+    const { ids, guests } = splitAmong(order, p);
+    const whole = mergeAll(order.items);
+    let offset = 0;
+    let count = 0;
+    const items = whole.flatMap((it) => {
+      // Lo que ya tiene una parte pagada se queda como estaba.
+      if (it.status === "voided" || it.share || it.unitPriceMinor === 0) return [it];
+      const parts = splitItem(it, ids, { uid, offset, staff: true });
+      // El centavo de más va rotando: al final nadie paga más de 1 centavo que otro.
+      offset = (offset + ((it.unitPriceMinor * it.qty) % ids.length)) % ids.length;
+      count++;
+      return parts;
+    });
+    if (count === 0) throw new Error("no queda nada por dividir");
+    s.orders[mesa.id] = dropEmptyExtras({ ...order, guests, items });
+    s.alerts = s.alerts.map((a) => (a.tableId === mesa.id && a.split ? { ...a, split: { ...a.split, done: true } } : a));
+    audit(s, `cuenta.dividir (${mesa.label} ÷ ${ids.length})`, actor, "order");
+  },
+
+  "order.unsplit": (s, p, actor) => {
+    const mesa = findMesa(s, String(p.tableId ?? ""));
+    if (!mesa) throw new Error("mesa no encontrada");
+    const order = requireOrder(s, mesa);
+    const items = mergeAll(order.items);
+    if (items === order.items) throw new Error("ya se pagó una parte: no se puede deshacer");
+    s.orders[mesa.id] = dropEmptyExtras({ ...order, items });
+    audit(s, `cuenta.juntar (${mesa.label})`, actor, "order");
+  },
+
+  /**
+   * El cliente comparte algo que pidió ÉL (una botella). No cambia el monto, y
+   * cualquiera de los que comparten puede deshacerlo si no era suyo.
+   */
+  "share.split": (s, p, actor) => {
+    const mesa = mesaByToken(s, p.tableId, p.token);
+    const order = requireOrder(s, mesa);
+    const me = guestIdOf(s, mesa.id, guestKeyParts(p.guest));
+    if (!me) throw new Error("escribe tu nombre para abrir tu cuenta");
+    const item = order.items.find((it) => it.id === String(p.itemId ?? "") && it.status !== "voided");
+    const owner = item?.share ? item.share.by : item?.guestId;
+    if (!item || owner !== me || item.share?.staff) throw new Error("solo puedes dividir lo que pediste tú");
+    const wanted = (Array.isArray(p.guestIds) ? p.guestIds : []).map(String);
+    if (!wanted.includes(me)) throw new Error("tu parte también cuenta: inclúyete");
+    if ((order.guests ?? []).some((g) => g.paidAt && wanted.includes(g.id))) throw new Error("esa persona ya pagó su cuenta");
+    s.orders[mesa.id] = divideItem(order, item, p, false);
+    audit(s, `item.dividir (${item.name})`, actor, "order_item");
+  },
+
+  "share.merge": (s, p, actor) => {
+    const mesa = mesaByToken(s, p.tableId, p.token);
+    const order = requireOrder(s, mesa);
+    const me = guestIdOf(s, mesa.id, guestKeyParts(p.guest));
+    const shareId = String(p.shareId ?? "");
+    const parts = order.items.filter((it) => it.share?.id === shareId);
+    const involved = me && parts.some((it) => it.guestId === me || it.share.by === me);
+    if (!involved || parts[0].share.staff) throw new Error("pide al mesero que cambie esa división");
+    s.orders[mesa.id] = dropEmptyExtras({ ...order, items: mergeShares(order.items, shareId) });
+    audit(s, `item.juntar (${parts[0].name})`, actor, "order_item");
+  },
+
   "item.void": (s, p, actor, staff) => {
     const mesa = findMesa(s, String(p.tableId ?? ""));
     if (!mesa) throw new Error("mesa no encontrada");
@@ -950,7 +1085,10 @@ const handlers = {
     }
     s.orders[mesa.id] = {
       ...order,
-      items: order.items.map((it) => (it.id === itemId ? { ...it, status: "voided", voidReason: reason.slice(0, 60) } : it)),
+      // Dividido en partes sigue siendo un solo trago: se anulan todas las que falten por pagar.
+      items: order.items.map((it) =>
+        it.id === itemId || (item.share && it.share?.id === item.share.id) ? { ...it, status: "voided", voidReason: reason.slice(0, 60) } : it,
+      ),
     };
     audit(s, `item.anular (${item.qty}× ${item.name} · ${reason.slice(0, 60)})`, actor, "order_item");
   },
@@ -985,11 +1123,8 @@ const handlers = {
     const item = all.find((it) => it.id === itemId);
     if (!item) throw new Error("ítem no encontrado");
     if (item.status === "voided") throw new Error("el ítem está anulado");
-    s.orders[mesa.id] = {
-      ...order,
-      items: mark(order.items, (it) => it.id === itemId),
-      paidItems: mark(order.paidItems ?? [], (it) => it.id === itemId),
-    };
+    const same = (it) => it.id === itemId || (item.share && it.share?.id === item.share.id);
+    s.orders[mesa.id] = { ...order, items: mark(order.items, same), paidItems: mark(order.paidItems ?? [], same) };
     audit(s, status === "served" ? `item.servir (${item.name})` : `item.pendiente (${item.name})`, actor, "order_item");
   },
 
@@ -1036,7 +1171,7 @@ const handlers = {
     );
     const settledIds = new Set(settled.map((g) => g.id));
     // Si falta alguien por pedir o por pagar, la mesa sigue abierta.
-    const closes = !partial || (rest.length === 0 && (open.guests ?? []).every((g) => g.paidAt || settledIds.has(g.id)));
+    const closes = !partial || (rest.length === 0 && (open.guests ?? []).every((g) => g.paidAt || g.extra || settledIds.has(g.id)));
     const names = guestNames(open, chosen);
     const order = closes ? open : { ...open, id: uid("ord"), parentId: open.id, items: chosen, guests: undefined, paid: undefined, paidItems: undefined };
     const lines = Array.isArray(p.payments) ? p.payments : [];
@@ -1142,7 +1277,12 @@ const handlers = {
 
   "settings.update": (s, p, actor, staff) => {
     const before = s.settings;
-    const next = normalizeSettings(p.settings ?? {}, before);
+    const input = p.settings ?? {};
+    const logoUrl = input.business?.logoUrl;
+    const next = normalizeSettings(
+      logoUrl ? { ...input, business: { ...input.business, logoUrl: checkImage(logoUrl) } } : input,
+      before,
+    );
     if (next.fiscal.enabled !== before.fiscal.enabled && staff?.role !== "admin") {
       throw new Error("solo administración activa o desactiva el módulo fiscal");
     }
@@ -1193,16 +1333,24 @@ const handlers = {
     // En mesa individual nadie pide la cuenta de los demás.
     const scope = guestId && (mesa.mode === "individual" || p.scope === "mine") ? "mine" : "table";
     const guestName = (s.orders[mesa.id]?.guests ?? []).find((g) => g.id === guestId)?.name;
+    // "Dividir en partes iguales" es una petición: la aplica el personal.
+    let split;
+    if (type === "bill_request" && p.split && mesa.mode !== "individual") {
+      const known = new Set((s.orders[mesa.id]?.guests ?? []).map((g) => g.id));
+      const guestIds = [...new Set((Array.isArray(p.split.guestIds) ? p.split.guestIds : []).map(String))].filter((id) => known.has(id));
+      const extra = Math.max(0, Math.min(MAX_PARTS - guestIds.length, Math.round(Number(p.split.extra) || 0)));
+      if (guestIds.length + extra >= 2) split = { guestIds, extra };
+    }
     const active = s.alerts.find(
       (a) => a.tableId === mesa.id && a.type === type && (a.guestId === guestId || (scope === "table" && a.scope === "table")) && ["pending", "acknowledged"].includes(a.status),
     );
     if (active) {
-      if (active.status === "pending" && active.scope === scope) return; // evita spam del mismo aviso
+      if (active.status === "pending" && active.scope === scope && JSON.stringify(active.split) === JSON.stringify(split)) return; // evita spam del mismo aviso
       // Insiste, o cambia de "lo mío" a "toda la mesa": vuelve a sonar.
-      Object.assign(active, { status: "pending", scope, createdAt: now(), reply: undefined, by: undefined });
+      Object.assign(active, { status: "pending", scope, split, createdAt: now(), reply: undefined, by: undefined, escalatedAt: undefined });
       return;
     }
-    s.alerts.unshift({ id: uid("call"), tableId: mesa.id, type, status: "pending", createdAt: now(), guestId, guestName, scope });
+    s.alerts.unshift({ id: uid("call"), tableId: mesa.id, type, status: "pending", createdAt: now(), guestId, guestName, scope, split });
     if (s.alerts.length > 100) s.alerts.length = 100;
   },
 
@@ -1286,7 +1434,7 @@ const ROLE_RANK = { waiter: 1, cashier: 2, manager: 3, admin: 4 };
 const rank = (role) => ROLE_RANK[role] ?? 0;
 
 // Lo único que puede hacer alguien sin sesión de personal (con token de su mesa).
-const CLIENT_COMMANDS = new Set(["guest.join", "draft.add", "draft.qty", "draft.confirm", "call.create"]);
+const CLIENT_COMMANDS = new Set(["guest.join", "draft.add", "draft.qty", "draft.confirm", "share.split", "share.merge", "call.create"]);
 
 // Rol mínimo para cada comando de personal. Lo que no esté aquí no existe.
 const COMMAND_ROLE = {
@@ -1296,6 +1444,10 @@ const COMMAND_ROLE = {
   "pin.rotate": "waiter",
   "item.add": "waiter",
   "item.assign": "waiter",
+  "item.split": "waiter",
+  "item.unsplit": "waiter",
+  "order.split": "waiter",
+  "order.unsplit": "waiter",
   "item.void": "waiter", // lo servido exige caja (se comprueba dentro)
   "item.serve": "waiter",
   "call.ack": "waiter",
@@ -1491,7 +1643,7 @@ function publicView(s, viewer = null, guestId = null) {
   }
   return {
     ...rest,
-    settings: { business: { name: settings.business.name } },
+    settings: { business: { name: settings.business.name, logoUrl: settings.business.logoUrl, color: settings.business.color } },
     session: null,
     audit: [],
     mesas: s.mesas.map(({ joinCode, clientToken, ...mesa }) => mesa),
@@ -1542,7 +1694,7 @@ function redact(payload) {
   const out = Array.isArray(payload) ? [] : {};
   for (const [k, v] of Object.entries(payload)) {
     if (k === "token" || k === "pin" || k === "guest") out[k] = "***";
-    else if (k === "imageUrl" && typeof v === "string" && v.length > 80) out[k] = `${v.slice(0, 40)}…`;
+    else if ((k === "imageUrl" || k === "logoUrl") && typeof v === "string" && v.length > 80) out[k] = `${v.slice(0, 40)}…`;
     else out[k] = v && typeof v === "object" ? redact(v) : v;
   }
   return out;
@@ -2243,6 +2395,22 @@ function commitSide(next) {
   state = next;
   broadcast();
 }
+
+// ─── Llamados sin atender ───────────────────────────────────────────────────
+// A los 2 min sin respuesta el aviso se marca `escalatedAt`: las pantallas del
+// personal lo resaltan y vuelven a sonar. Lo decide el servidor para no depender
+// del reloj de cada teléfono. (`--escalate-ms` solo para las pruebas.)
+const ESCALATE_MS = Number(opt("escalate-ms", 120_000));
+setInterval(() => {
+  const late = (a) => a.status === "pending" && !a.escalatedAt && now() - a.createdAt >= ESCALATE_MS;
+  if (!state.alerts.some(late)) return;
+  const next = structuredClone(state);
+  next.alerts = next.alerts.map((a) => (late(a) ? { ...a, escalatedAt: now() } : a));
+  next.version = (state.version ?? 1) + 1;
+  persist(next);
+  state = next;
+  broadcast();
+}, Math.min(5_000, ESCALATE_MS / 2)).unref();
 
 /** Fotos de producto (guardadas por su hash: nunca cambian, caché para siempre). */
 function serveImage(req, res, url) {

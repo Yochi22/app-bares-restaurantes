@@ -1,12 +1,14 @@
 // Documentos de venta, impuestos y cortes de caja.
 // Montos en centavos de USD. Los precios del catálogo incluyen IVA.
 
+import { itemLabel } from "./shares.mjs";
+
 export const FOREIGN_CURRENCY_METHODS = new Set(["efectivo_divisas", "zelle", "usdt"]);
 export const VES_METHODS = new Set(["pago_movil", "punto_venta", "efectivo_bs"]);
 export const PAY_METHODS = [...VES_METHODS, ...FOREIGN_CURRENCY_METHODS];
 
 export const DEFAULT_SETTINGS = {
-  business: { name: "Mi Local", rif: "", address: "", phone: "", footer: "Gracias por su visita" },
+  business: { name: "Mi Local", rif: "", address: "", phone: "", footer: "Gracias por su visita", logoUrl: "", color: "" },
   fiscal: {
     enabled: false,
     driver: "imprenta_digital",
@@ -24,6 +26,8 @@ const clampInt = (v, min, max, fallback) => {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
 const str = (v, max) => String(v ?? "").trim().slice(0, max);
+const COLOR_RE = /^#[0-9a-f]{6}$/;
+const LOGO_RE = /^\/img\/[0-9a-f]{64}$/;
 const PRINTER_RE = /^[a-z0-9.-]{1,64}(:\d{1,5})?$/i;
 
 function printerTarget(v) {
@@ -45,6 +49,8 @@ export function normalizeSettings(input = {}, current = DEFAULT_SETTINGS) {
       address: b.address !== undefined ? str(b.address, 120) : base.business.address,
       phone: b.phone !== undefined ? str(b.phone, 30) : base.business.phone,
       footer: b.footer !== undefined ? str(b.footer, 80) : base.business.footer,
+      logoUrl: b.logoUrl !== undefined ? str(b.logoUrl, 80) : (base.business.logoUrl ?? ""),
+      color: b.color !== undefined ? str(b.color, 7).toLowerCase() : (base.business.color ?? ""),
     },
     fiscal: {
       enabled: f.enabled !== undefined ? Boolean(f.enabled) : base.fiscal.enabled,
@@ -61,6 +67,8 @@ export function normalizeSettings(input = {}, current = DEFAULT_SETTINGS) {
       receiptCopies: p.receiptCopies !== undefined ? clampInt(p.receiptCopies, 0, 3, 1) : base.printers.receiptCopies,
     },
   };
+  if (out.business.color && !COLOR_RE.test(out.business.color)) throw new Error("color inválido (ej. #10b981)");
+  if (out.business.logoUrl && !LOGO_RE.test(out.business.logoUrl)) throw new Error("logo inválido: súbelo como imagen");
   if (out.fiscal.endpoint && !/^https:\/\//i.test(out.fiscal.endpoint)) {
     throw new Error("el endpoint de la imprenta digital debe ser https://");
   }
@@ -110,7 +118,7 @@ export function buildDocument({ order, mesa, payments, settings, counters, rate,
   const key = isFiscal ? "factura" : "nota";
   counters[key] = (counters[key] ?? 0) + 1;
   const items = liveItems(order).map((it) => ({
-    name: it.name,
+    name: itemLabel(it),
     qty: it.qty,
     unitPriceMinor: it.unitPriceMinor,
     totalMinor: it.unitPriceMinor * it.qty,
@@ -181,9 +189,11 @@ export function shiftReport(state, fromAt, toAt) {
         if (p.fxRateMicro) rates.add(p.fxRateMicro);
       }
     }
+    const seen = new Set(); // un ítem dividido en partes cuenta como una sola anulación
     for (const it of o.items) {
       if (it.status === "voided") {
-        voids.count += 1;
+        if (!it.share || !seen.has(it.share.id)) voids.count += 1;
+        if (it.share) seen.add(it.share.id);
         voids.amountMinor += it.unitPriceMinor * it.qty;
       }
     }

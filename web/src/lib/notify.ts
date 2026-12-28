@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ALERT_LABEL } from "./labels";
 import { playChime } from "./sound";
 import { useStore } from "./store";
@@ -9,9 +9,13 @@ import { toastAlert } from "./swal";
 const seen = new Set<string>();
 let primed = false;
 
+/** Cada cuánto vuelve a sonar un llamado que nadie ha contestado a los 2 min. */
+const REPEAT_MS = 20_000;
+
 /**
- * Avisa (sonido + toast en español) cuando una mesa llama. Se monta una vez en
- * cada pantalla de personal: salón, caja y gerencia.
+ * Avisa (sonido + toast en español) cuando una mesa llama, e insiste si pasan 2
+ * minutos sin respuesta. Se monta una vez en cada pantalla de personal: salón,
+ * caja y gerencia.
  */
 export function useAlertNotifications(): void {
   const alerts = useStore((s) => s.alerts);
@@ -43,4 +47,20 @@ export function useAlertNotifications(): void {
       toastAlert(`${label}${who}: ${ALERT_LABEL[a.type]}`);
     });
   }, [alerts, mesas]);
+
+  // Lo marca el servidor (`escalatedAt`): aquí solo se insiste hasta que alguien
+  // conteste. Cada llamado que se atrasa suena al momento, aunque ya hubiera otro.
+  const late = alerts
+    .filter((a) => a.status === "pending" && a.escalatedAt)
+    .map((a) => a.id)
+    .join();
+  const announced = useRef("");
+  useEffect(() => {
+    const before = new Set(announced.current.split(","));
+    announced.current = late;
+    if (!late) return;
+    if (late.split(",").some((id) => !before.has(id))) playChime("urgent");
+    const id = window.setInterval(() => playChime("urgent"), REPEAT_MS);
+    return () => window.clearInterval(id);
+  }, [late]);
 }

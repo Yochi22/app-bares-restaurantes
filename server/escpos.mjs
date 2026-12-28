@@ -79,7 +79,11 @@ const METHOD = {
 export function comandaTicket({ mesa, round, items, waiter, guest, at }) {
   const t = new Ticket().align("center").bold(true).size(2, 2).text(mesa).size(1, 1).text(`RONDA ${round}`).bold(false);
   t.text(when(at)).text(waiter ? `Mesero: ${waiter}` : "").text(guest ? `Para: ${guest}` : "").align("left").line("=");
-  for (const it of items) t.bold(true).size(1, 2).text(`${it.qty} x ${it.name}`).size(1, 1).bold(false);
+  for (const it of items) {
+    t.bold(true).size(1, 2).text(`${it.qty} x ${it.name}`).size(1, 1);
+    if (it.note) t.text(`   >> ${it.note}`);
+    t.bold(false);
+  }
   return t.line("=").cut().buffer();
 }
 

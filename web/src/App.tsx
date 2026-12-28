@@ -1,5 +1,6 @@
 import { Suspense, lazy, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { useBrandTheme } from "./lib/branding";
 import { useStore } from "./lib/store";
 import ClientCatalogView from "./views/ClientCatalogView";
 import LoginView from "./views/LoginView";
@@ -26,6 +27,7 @@ function Staff({ min = "waiter", children }: { min?: string; children: ReactNode
 }
 
 export default function App() {
+  useBrandTheme();
   return (
     <BrowserRouter>
       <Routes>

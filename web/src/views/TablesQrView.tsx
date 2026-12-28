@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { toDataURL } from "qrcode";
-import { Printer, Store } from "lucide-react";
+import { Printer } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { BrandMark } from "@/components/BrandMark";
 import { useBusinessName } from "@/lib/branding";
 import { getServerInfo, onSyncChange } from "@/lib/sync";
 import { useStore } from "@/lib/store";
@@ -21,6 +22,7 @@ function defaultBaseUrl() {
 export default function TablesQrView() {
   const mesas = useStore((s) => s.mesas);
   const brandName = useBusinessName();
+  const logo = useStore((s) => s.settings?.business?.logoUrl);
   const [baseUrl, setBaseUrl] = useState(defaultBaseUrl);
   const [draftUrl, setDraftUrl] = useState(baseUrl);
   const [codes, setCodes] = useState<Record<string, string>>({});
@@ -72,9 +74,7 @@ export default function TablesQrView() {
       <header className="border-b print:hidden">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Store className="h-5 w-5" />
-            </div>
+            <BrandMark className="rounded-lg" />
             <div className="leading-tight">
               <p className="font-semibold">QR fijo por mesa</p>
               <p className="text-xs text-muted-foreground">{brandName}</p>
@@ -137,6 +137,7 @@ export default function TablesQrView() {
       <main className="mx-auto grid max-w-5xl grid-cols-2 gap-4 px-4 pb-8 sm:grid-cols-3 print:max-w-none print:grid-cols-2 print:gap-6 print:p-0">
         {mesas.map((mesa) => (
           <article key={mesa.id} className="break-inside-avoid rounded-2xl border bg-white p-4 text-center">
+            {logo && <img src={logo} alt="" className="mx-auto mb-1 h-12 w-auto max-w-[70%] object-contain" />}
             <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{brandName}</p>
             <p className="mt-1 text-lg font-bold">{mesa.label}</p>
             <p className="text-xs text-muted-foreground">

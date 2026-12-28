@@ -8,7 +8,7 @@ export type ClosedOrder = Order & { closedAt: number };
 const DAY = 24 * 3600 * 1000;
 
 function isClosed(o: Order): o is ClosedOrder {
-  return o.status === "closed" && o.closedAt != null;
+  return o.status === "closed" && o.closedAt != null && !o.cancelled;
 }
 
 /**

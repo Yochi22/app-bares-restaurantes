@@ -37,7 +37,7 @@ npm test
 ```
 
 Corre todo contra el servidor real: humo, seguridad, un pentest con ataques concretos,
-facturación (con una impresora y una imprenta falsas) y un ciclo completo de respaldo y restauración.
+notas, división de cuenta y llamados, facturación (con una impresora y una imprenta falsas) y un ciclo completo de respaldo y restauración.
 
 ## Poner un local a funcionar
 

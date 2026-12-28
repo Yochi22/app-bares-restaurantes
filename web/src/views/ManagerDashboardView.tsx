@@ -21,6 +21,7 @@ import { TeamCard } from "@/components/TeamCard";
 import { Badge } from "@/components/ui/badge";
 import { formatMinor } from "@/lib/money";
 import { useAlertNotifications } from "@/lib/notify";
+import { unitsOf } from "@/lib/shares";
 import { useClosedOrders } from "@/lib/sales";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -63,7 +64,7 @@ export default function ManagerDashboardView() {
       o.items.forEach((i) => {
         if (i.status === "voided") return;
         const cur = counts.get(i.productId) ?? { name: i.name, qty: 0 };
-        cur.qty += i.qty;
+        cur.qty += unitsOf(i);
         counts.set(i.productId, cur);
       }),
     );
@@ -203,7 +204,7 @@ export default function ManagerDashboardView() {
                     {mesas.find((m) => m.id === o.tableId)?.label ?? o.tableId}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {o.items.filter((i) => i.status !== "voided").reduce((a, i) => a + i.qty, 0)} ítems
+                    {o.items.filter((i) => i.status !== "voided").reduce((a, i) => a + unitsOf(i), 0)} ítems
                   </span>
                   <span className="font-mono text-sm font-semibold">
                     {formatMinor(totalOf(o.items.filter((i) => i.status !== "voided")))}
@@ -306,7 +307,7 @@ function exportCsv(closed: (Order & { closedAt: number })[], mesas: Mesa[]) {
       rows.push([
         new Date(o.closedAt).toISOString(),
         mesas.find((m) => m.id === o.tableId)?.label ?? o.tableId,
-        String(o.items.reduce((a, i) => a + i.qty, 0)),
+        String(o.items.reduce((a, i) => a + unitsOf(i), 0)),
         (totalOf(o.items) / 100).toFixed(2),
       ]),
     );

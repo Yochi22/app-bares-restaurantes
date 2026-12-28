@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CheckCircle2, DatabaseBackup, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { Palette, Upload, CheckCircle2, DatabaseBackup, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { DEFAULT_BRAND, brandVars } from "@/lib/branding";
+import { shrinkImage } from "@/lib/image";
 import { useStore } from "@/lib/store";
 import { toastAlert, toastSuccess } from "@/lib/swal";
 import { hasServer, request, staffFetch } from "@/lib/sync";
@@ -91,6 +93,81 @@ function BackupCard() {
             ))}
           </div>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const SWATCHES = ["#10b981", "#0f766e", "#1d4ed8", "#7c3aed", "#be185d", "#b91c1c", "#ea580c", "#f5b301", "#7c4a21", "#1f2937"];
+
+/** Logo y color del local, con una muestra de cómo lo ve el cliente. */
+function BrandCard({ business, onChange }: { business: Settings["business"]; onChange: (patch: Partial<Settings["business"]>) => void }) {
+  const color = business.color || DEFAULT_BRAND;
+  const onLogo = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      onChange({ logoUrl: await shrinkImage(file, { max: 400, keepAlpha: true }) });
+    } catch {
+      toastAlert("No se pudo leer esa imagen. Prueba con PNG o JPG.");
+    }
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Palette className="h-4 w-4" /> Imagen del local</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-6 sm:grid-cols-[1fr_220px]">
+        <div className="space-y-5">
+          <div>
+            <p className="mb-2 text-sm font-medium">Logo</p>
+            <div className="flex items-center gap-3">
+              <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl border bg-white">
+                {business.logoUrl ? <img src={business.logoUrl} alt="Logo del local" className="h-full w-full object-contain p-1" /> : <Store className="h-6 w-6 text-muted-foreground" />}
+              </span>
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-accent">
+                <Upload className="h-4 w-4" /> {business.logoUrl ? "Cambiar" : "Subir logo"}
+                <input type="file" accept="image/*" className="hidden" aria-label="Subir logo" onChange={onLogo} />
+              </label>
+              {business.logoUrl && (
+                <button type="button" className="text-sm font-medium text-destructive" onClick={() => onChange({ logoUrl: "" })}>Quitar</button>
+              )}
+            </div>
+          </div>
+          <div>
+            <p className="mb-2 text-sm font-medium">Color</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {SWATCHES.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Color ${c}`}
+                  aria-pressed={c === color}
+                  onClick={() => onChange({ color: c })}
+                  className={cn("h-9 w-9 rounded-full border-2 border-white ring-1 ring-border", c === color && "ring-2 ring-foreground")}
+                  style={{ backgroundColor: c }}
+                />
+              ))}
+              <label className="flex h-9 cursor-pointer items-center gap-2 rounded-full border px-3 text-xs font-medium">
+                Otro
+                <input type="color" value={color} onChange={(e) => onChange({ color: e.target.value })} className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0" />
+              </label>
+            </div>
+          </div>
+        </div>
+        <div style={brandVars(color)} className="overflow-hidden rounded-xl border bg-background" aria-hidden>
+          <div className="flex items-center gap-2 border-b bg-card p-3">
+            <span className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-lg border bg-white">
+              {business.logoUrl ? <img src={business.logoUrl} alt="" className="h-full w-full object-contain p-0.5" /> : <Store className="h-4 w-4 text-brand" />}
+            </span>
+            <span className="truncate text-sm font-bold">{business.name}</span>
+          </div>
+          <div className="space-y-3 p-3">
+            <p className="w-fit border-b-2 border-brand pb-1 text-xs font-semibold">Cócteles</p>
+            <p className="flex h-9 items-center justify-center rounded-full bg-brand text-xs font-bold text-brand-foreground">Revisar y enviar</p>
+          </div>
+        </div>
       </CardContent>
     </Card>
   );
@@ -209,6 +286,8 @@ export default function SettingsView() {
             </div>
           </CardContent>
         </Card>
+
+        <BrandCard business={business} onChange={setBusiness} />
 
         <Card>
           <CardHeader>

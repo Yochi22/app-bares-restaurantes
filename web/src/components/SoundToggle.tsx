@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Bell, BellOff } from "lucide-react";
-import { isSoundEnabled, playChime, setSoundEnabled, unlockAudio } from "@/lib/sound";
+import { isSoundEnabled, playChime, setSoundEnabled, unlockAudio, useSoundBlocked, justUnlocked } from "@/lib/sound";
 import { toastAlert, toastDone } from "@/lib/swal";
 import { cn } from "@/lib/utils";
 
@@ -11,8 +11,11 @@ import { cn } from "@/lib/utils";
 export function SoundToggle({ className }: { className?: string }) {
   const [on, setOn] = useState(isSoundEnabled());
 
+  const blocked = useSoundBlocked();
+
   const toggle = async () => {
-    const next = !on;
+    // Encendido pero en silencio por el navegador: el toque lo activa, no lo apaga.
+    const next = blocked || (on && justUnlocked()) ? true : !on;
     setSoundEnabled(next);
     setOn(next);
     if (!next) return;
@@ -30,18 +33,18 @@ export function SoundToggle({ className }: { className?: string }) {
       type="button"
       onClick={toggle}
       aria-pressed={on}
-      aria-label={on ? "Silenciar avisos" : "Activar avisos con sonido"}
+      aria-label={on && !blocked ? "Silenciar avisos" : "Activar avisos con sonido"}
       title={on ? "Los avisos de mesa suenan" : "Los avisos están en silencio"}
       className={cn(
         "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
-        on
+        on && !blocked
           ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
           : "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
         className,
       )}
     >
-      {on ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
-      {on ? "Sonido" : "Silencio"}
+      {on && !blocked ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
+      {!on ? "Silencio" : blocked ? "Activar sonido" : "Sonido"}
     </button>
   );
 }

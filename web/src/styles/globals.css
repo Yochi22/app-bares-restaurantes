@@ -134,7 +134,7 @@
     width: 0.5rem;
     height: 0.5rem;
     border-radius: 9999px;
-    background: hsl(var(--brand));
+    background: hsl(160 84% 39%);
   }
   .live-dot::after {
     content: "";

@@ -140,14 +140,40 @@ Cliente toca "Llamar mesero" ─► pending ─(Atender)─► acknowledged ─(
 - El servidor evita repetidos: si la mesa ya tiene un aviso pendiente del mismo tipo, no
   crea otro (nada de 20 campanitas por tocar dos veces).
 
+### Si nadie atiende
+
+A los **2 minutos** sin respuesta el aviso se pone rojo (“¡Nadie ha respondido!”), sube al principio
+de la lista y vuelve a sonar cada 20 segundos en Salón, Caja y Gerencia hasta que alguien conteste.
+
 ### Sonido
 
-- Suena una **campanita** en las pantallas de personal cuando entra un aviso nuevo.
-- Los navegadores no dejan sonar audio sin un gesto previo: se activa con el botón
-  **🔔 Sonido** (arriba en Salón, y en la barra lateral de Caja y Gerencia). El mismo botón
-  lo silencia y la preferencia queda guardada en ese dispositivo.
-- Si el navegador aún no dio permiso, el botón lo pide y toca una nota de prueba.
-- No suena al abrir la app con avisos viejos: solo con avisos **nuevos**.
+- Suena un timbre fuerte, tres veces, en las pantallas de personal cuando entra un aviso nuevo.
+- Se enciende y apaga con **🔔 Sonido** (arriba en Salón; barra lateral en Caja y Gerencia).
+- Los navegadores no dejan sonar nada hasta que alguien toca la pantalla. Si está bloqueado sale la
+  barra amarilla **“Los avisos están en silencio. Toca aquí para que suenen”**; lo que llegó mientras
+  tanto suena con ese toque.
+- **No suena** con el teléfono bloqueado, en modo silencio o con la app en segundo plano. La pantalla
+  de Caja, siempre abierta y con parlante, es la que no debe fallar.
+- No suena al abrir la app con avisos viejos, ni cuando entra un pedido: solo con llamados.
+
+### Notas para cocina
+
+El cliente escribe la nota de cada producto al revisar su pedido; el mesero, antes de tocar el
+producto. Sale en el tablero, en la cuenta y en la comanda impresa (`>> sin cebolla`).
+
+### Dividir
+
+- **Una botella o un plato**: cada parte queda en la cuenta de su persona. El cliente divide solo lo
+  que él pidió e incluyéndose; a quien le cargan una parte puede tocar *Deshacer*. El personal divide todo.
+- **Toda la cuenta en partes iguales**: el cliente la pide y el mesero o la caja la aplica con un
+  toque (**Dividir entre N**). Quien no tiene celular entra como *Persona 1, 2…*
+- Los centavos que sobran se reparten: nadie paga más de 1 centavo que otro. Se sirve y se anula
+  completo, y no se puede deshacer si alguien ya pagó su parte.
+
+### Logo, color y fotos
+
+En **Ajustes → Imagen del local**: logo y color, que se ven en el menú, el salón, la caja y los QR.
+Las fotos de los platos se suben en **Catálogo**; se achican solas antes de guardarse.
 
 ## 6. Recorrido completo en una frase por rol
 
@@ -164,15 +190,7 @@ Cliente toca "Llamar mesero" ─► pending ─(Atender)─► acknowledged ─(
 
 ## 7. Lo que todavía no existe (para no prometerlo)
 
-- Login de personal con contraseña/PIN (hoy solo nombre + rol). El **mesero de la mesa** es solo
-  un nombre: cualquiera del personal puede escribir el de un compañero; queda en auditoría, pero no
-  hay credencial por mesero.
 - **Cotización automática del BCV**: hoy la tasa la escribe gerencia a mano (queda quién y
   cuándo). Conectarla a un feed es un add-on, no una promesa.
-- **Precios en bolívares en el menú del cliente**: el menú se muestra en USD; la conversión se
-  ve en Caja, en la cuenta de la mesa y en el ticket.
-- **Cierre de caja con arqueo por moneda** (cuánto entró en Bs. a qué tasa se verá en el
-  reporte de ventas, pero no hay cuadre de caja ciego todavía).
-- Impresión térmica de la comanda (la comanda se ve en pantalla).
+- El logo no sale en el ticket impreso, solo en pantalla.
 - Aviso sonoro **en el celular del cliente** (suena en las pantallas del personal).
-- Dividir **un mismo ítem** entre varias personas (una botella entre tres): hoy se le asigna a una.

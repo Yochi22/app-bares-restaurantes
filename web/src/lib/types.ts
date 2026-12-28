@@ -60,6 +60,21 @@ export interface OrderItem {
   locked: boolean;
   /** Persona de la mesa que lo pidió (sin valor = sin asignar). */
   guestId?: string;
+  /** Lo que pidió para cocina: "sin cebolla", "término medio". */
+  note?: string;
+  /** Es una parte de un ítem dividido entre varias personas. */
+  share?: {
+    id: string;
+    n: number;
+    of: number;
+    itemId: string;
+    qty: number;
+    unitPriceMinor: number;
+    /** Quien lo pidió. */
+    by?: string;
+    /** La división la hizo el personal: el cliente no la cambia. */
+    staff: boolean;
+  };
 }
 
 /** Persona sentada en la mesa: su subcuenta son los ítems con su `guestId`. */
@@ -69,6 +84,8 @@ export interface Guest {
   joinedAt: number;
   /** Ya pagó lo suyo (se borra si vuelve a pedir). */
   paidAt?: number;
+  /** "Persona 1": alguien sin celular, creada al dividir la cuenta. */
+  extra?: boolean;
 }
 
 /** Parte de la cuenta ya cobrada mientras la mesa sigue abierta. */
@@ -151,6 +168,10 @@ export interface CallRequest {
   /** Respuesta del personal: va a la mesa o el cliente pasa por caja. */
   reply?: "table" | "cashier";
   by?: string;
+  /** Quieren pagar en partes iguales. `done` = el personal ya la dividió. */
+  split?: { guestIds: string[]; extra: number; done?: boolean };
+  /** Pasaron 2 minutos sin que nadie contestara. */
+  escalatedAt?: number;
 }
 
 export interface AuditEntry {
@@ -164,7 +185,7 @@ export interface AuditEntry {
 export type FiscalDriver = "imprenta_digital" | "impresora_fiscal";
 
 export interface Settings {
-  business: { name: string; rif?: string; address?: string; phone?: string; footer?: string };
+  business: { name: string; rif?: string; address?: string; phone?: string; footer?: string; logoUrl?: string; color?: string };
   fiscal?: {
     enabled: boolean;
     driver: FiscalDriver;

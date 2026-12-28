@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Delete, Loader2 } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { getServerInfo, hasServer, onSyncChange, setupFirstAdmin, staffLogin } from "@/lib/sync";
+import { BrandMark } from "@/components/BrandMark";
 import { useBusinessName } from "@/lib/branding";
 import type { Role } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -209,7 +210,7 @@ export default function LoginView() {
               key={i}
               disabled={pin.length < (setup ? 6 : 4) || busy}
               onClick={() => void submit(pin)}
-              className="h-16 rounded-lg bg-brand text-base font-bold text-white transition active:scale-95 disabled:bg-white/5 disabled:text-white/25"
+              className="h-16 rounded-lg bg-brand text-base font-bold text-brand-foreground transition active:scale-95 disabled:bg-white/5 disabled:text-white/25"
             >
               Entrar
             </button>
@@ -235,7 +236,7 @@ function Shell({ brand, children }: { brand: string; children: React.ReactNode }
       {/* Columna de marca: solo en pantallas de caja. */}
       <aside className="relative hidden flex-1 flex-col justify-between overflow-hidden p-12 lg:flex">
         <div className="flex items-center gap-2.5 text-white">
-          <span className="live-dot" />
+          <BrandMark />
           <span className="text-sm font-semibold tracking-tight">{brand}</span>
         </div>
         <div>
@@ -263,7 +264,13 @@ function Shell({ brand, children }: { brand: string; children: React.ReactNode }
         </div>
       </aside>
       <main className="flex w-full items-center justify-center p-6 lg:max-w-md lg:border-l lg:border-white/5 lg:bg-[#15181e]">
-        <div className="w-full max-w-xs">{children}</div>
+        <div className="w-full max-w-xs">
+          <div className="mb-8 flex items-center gap-2.5 text-white lg:hidden">
+            <BrandMark />
+            <span className="truncate text-sm font-semibold tracking-tight">{brand}</span>
+          </div>
+          {children}
+        </div>
       </main>
     </div>
   );

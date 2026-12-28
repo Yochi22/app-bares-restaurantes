@@ -9,13 +9,16 @@ import {
   Info,
   Lock,
   Minus,
+  Pencil,
   Plus,
   ReceiptText,
+  Search,
   ShieldAlert,
   ShoppingBag,
   Store,
   Users,
   UtensilsCrossed,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,14 +30,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { BrandMark } from "@/components/BrandMark";
 import { ProductThumb } from "@/components/ProductThumb";
+import { SplitDialog } from "@/components/SplitDialog";
 import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
+import { formatRateDate, isRateStale } from "@/lib/rate";
+import { groupShares, perPerson } from "@/lib/shares";
+import { vibrate } from "@/lib/sound";
+import { matches } from "@/lib/text";
 import { useStore } from "@/lib/store";
 import { useBusinessName } from "@/lib/branding";
 import { myGuestId, newGuestKey, savedGuestName, saveGuestName } from "@/lib/guest";
-import { adoptTableLink, getServerInfo, joinAsGuest, joinTableRemote, resync } from "@/lib/sync";
+import { adoptTableLink, getServerInfo, joinAsGuest, joinTableRemote, request, resync } from "@/lib/sync";
 import { toastAlert, toastSuccess } from "@/lib/swal";
-import type { CallRequest } from "@/lib/types";
+import type { CallRequest, OrderItem, Product } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export default function ClientCatalogView() {
@@ -92,6 +101,12 @@ export default function ClientCatalogView() {
   const [name, setName] = useState(savedGuestName);
   const [entering, setEntering] = useState(false);
   const [billOpen, setBillOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  /** Notas para cocina por producto; viajan al enviar el pedido. */
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [detail, setDetail] = useState<Product | null>(null);
+  const [splitMenu, setSplitMenu] = useState(false);
+  const [splitting, setSplitting] = useState<{ item: OrderItem | null } | null>(null);
 
   // Con servidor manda lo que él validó (`viewerTable`); en modo local se
   // compara contra el token de la mesa.
@@ -113,7 +128,14 @@ export default function ClientCatalogView() {
   if (canOrder) wasSeated.current = true;
 
   const visibleProducts = products.filter((p) => p.active !== false && p.available !== false);
-  const filtered = cat === "all" ? visibleProducts : visibleProducts.filter((p) => p.categoryId === cat);
+  // Al buscar se mira toda la carta, sin importar la categoría elegida.
+  const searching = query.trim().length > 0;
+  const catOf = (p: Product) => categories.find((c) => c.id === p.categoryId)?.name;
+  const filtered = searching
+    ? visibleProducts.filter((p) => matches(query, p.name, p.description, catOf(p)))
+    : cat === "all"
+      ? visibleProducts
+      : visibleProducts.filter((p) => p.categoryId === cat);
 
   const draftLines = draft
     .map((c) => ({ ...c, product: products.find((p) => p.id === c.productId)! }))
@@ -150,20 +172,27 @@ export default function ClientCatalogView() {
   const replies = myAlerts.filter((a) => a.status === "acknowledged").map((a) => a.id).join();
   const lastReplies = useRef(replies);
   useEffect(() => {
-    if (replies && replies !== lastReplies.current) navigator.vibrate?.([120, 80, 120]);
+    if (replies && replies !== lastReplies.current) vibrate([120, 80, 120]);
     lastReplies.current = replies;
   }, [replies]);
   const confirmedTotal = confirmed.reduce((a, i) => a + i.unitPriceMinor * i.qty, 0);
-  const confirmedCount = confirmed.reduce((a, i) => a + i.qty, 0);
+  const confirmedCount = groupShares(confirmed).reduce((a, row) => a + row.qty, 0);
+  // Solo lo que pedí yo y nadie más ha tocado se puede dividir desde aquí.
+  const mySplittable = groupShares(confirmed.filter((i) => (i.share ? i.share.by === me?.id && !i.share.staff : i.guestId === me?.id)))
+    .filter((row) => !row.item.share || (order?.items ?? []).filter((i) => i.share?.id === row.key).length === row.item.share.of || individual);
+  const canSplit = canOrder && !!getServerInfo();
+  const unpaidGuests = guests.filter((g) => !g.paidAt);
   // Lo mismo pedido en varias rondas se muestra en una sola línea.
   const billLines = useMemo(() => {
-    const map = new Map<string, { key: string; name: string; qty: number; totalMinor: number; pending: number }>();
-    for (const i of confirmed) {
-      const key = `${i.productId}:${i.unitPriceMinor}`;
-      const line = map.get(key) ?? { key, name: i.name, qty: 0, totalMinor: 0, pending: 0 };
-      line.qty += i.qty;
-      line.totalMinor += i.unitPriceMinor * i.qty;
-      if (i.status === "pending") line.pending += i.qty;
+    const map = new Map<string, { key: string; name: string; note?: string; qty: number; totalMinor: number; pending: number; parts: OrderItem[] }>();
+    for (const row of groupShares(confirmed)) {
+      const { item } = row;
+      const key = row.parts.length ? row.key : `${item.productId}:${item.unitPriceMinor}:${item.note ?? ""}`;
+      const left = item.share && row.parts.length < item.share.of ? ` (${row.parts.length}/${item.share.of})` : "";
+      const line = map.get(key) ?? { key, name: item.name + left, note: item.note, qty: 0, totalMinor: 0, pending: 0, parts: row.parts };
+      line.qty += row.qty;
+      line.totalMinor += row.totalMinor;
+      if (item.status === "pending") line.pending += row.qty;
       map.set(key, line);
     }
     return [...map.values()];
@@ -243,9 +272,10 @@ export default function ClientCatalogView() {
     }
   };
 
-  const askBill = (scope: "mine" | "table") => {
-    callWaiter(mesa.id, "bill_request", token, scope);
+  const askBill = (scope: "mine" | "table", split?: CallRequest["split"]) => {
+    callWaiter(mesa.id, "bill_request", token, scope, split);
     setBillOpen(false);
+    setSplitting(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const onBill = () => {
@@ -258,13 +288,28 @@ export default function ClientCatalogView() {
     askBill("table");
   };
 
+  const doSplit = async (guestIds: string[], extra: number) => {
+    const item = splitting?.item;
+    if (!item) return askBill("table", { guestIds, extra });
+    const out = await request("share.split", { tableId, token, itemId: item.id, guestIds, extra });
+    if (!out.ok) return void toastAlert(out.error ?? "No se pudo dividir");
+    setSplitting(null);
+    toastSuccess(`${item.name}: dividido entre ${guestIds.length + extra}`);
+  };
+  const undoSplit = async (shareId: string) => {
+    const out = await request("share.merge", { tableId, token, shareId });
+    if (!out.ok) toastAlert(out.error ?? "No se pudo deshacer");
+  };
+  const guestNameOf = (id?: string) => (id && id === me?.id ? "tú" : (guests.find((g) => g.id === id)?.name ?? "la mesa"));
+
   const qtyOf = (productId: string) => draft.find((c) => c.productId === productId)?.qty ?? 0;
 
   const doConfirm = async () => {
     if (sending) return;
     setSending(true);
     try {
-      await confirmRound(tableId, token);
+      await confirmRound(tableId, token, notes);
+      setNotes({});
       setSheetOpen(false);
       toastSuccess("Pedido enviado");
     } finally {
@@ -275,19 +320,42 @@ export default function ClientCatalogView() {
   return (
     <div className="min-h-screen bg-background pb-28">
       <header className="sticky top-0 z-30 border-b bg-background/90 backdrop-blur">
-        <div className="mx-auto flex max-w-3xl items-end justify-between gap-3 px-4 pb-2 pt-4">
-          <div className="min-w-0">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 pb-2 pt-3">
+          <BrandMark className="h-12 w-12" />
+          <div className="min-w-0 flex-1">
             <p className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
               {authorized ? <span className="live-dot" /> : <Lock className="h-3 w-3" />}
               <span className="truncate">{brandName}</span>
             </p>
-            <h1 className="display mt-1 truncate text-[1.75rem]">{mesa.label}</h1>
+            <h1 className="display mt-0.5 truncate text-2xl">{mesa.label}</h1>
           </div>
           <span className="num max-w-[45%] shrink-0 truncate rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground">
             {!authorized ? "SOLO LECTURA" : me ? me.name : "CUENTA ABIERTA"}
           </span>
         </div>
-        <div className="mx-auto flex max-w-3xl gap-5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="mx-auto max-w-3xl px-4 pb-1">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value.slice(0, 40));
+                window.scrollTo({ top: 0 });
+              }}
+              enterKeyHint="search"
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              placeholder="Buscar en la carta"
+              aria-label="Buscar en la carta"
+              className="h-11 w-full rounded-full border bg-card pl-9 pr-11 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            />
+            {query && (
+              <button type="button" aria-label="Borrar búsqueda" onClick={() => setQuery("")} className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center text-muted-foreground">
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className={cn("mx-auto flex max-w-3xl gap-5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", searching && "hidden")}>
           <Chip active={cat === "all"} onClick={() => setCat("all")}>
             Todo
           </Chip>
@@ -299,6 +367,7 @@ export default function ClientCatalogView() {
         </div>
       </header>
       <main className="mx-auto max-w-3xl space-y-6 px-4 py-5">
+        <div className={cn("space-y-6 empty:hidden", searching && "hidden")}>
         {!authorized && (
           <section className="rounded-xl bg-primary p-5 text-primary-foreground">
             <div className="flex items-start gap-3">
@@ -353,7 +422,11 @@ export default function ClientCatalogView() {
         )}
 
         {authorized && billCall && (
-          <CallStatus call={billCall} amount={formatMinor(billCall.scope === "mine" ? mineTotal : confirmedTotal)} mine={billCall.scope === "mine"} />
+          <CallStatus
+            call={billCall}
+            totalMinor={billCall.scope === "mine" || billCall.split?.done ? mineTotal : confirmedTotal}
+            rateMicro={rateMicro}
+          />
         )}
         {authorized && waiterCall && <CallStatus call={waiterCall} />}
 
@@ -365,7 +438,10 @@ export default function ClientCatalogView() {
                   <Check className="h-4 w-4 shrink-0" />
                   {me && x.guestIds.includes(me.id) ? "Tu parte está pagada. ¡Gracias!" : `${x.names.join(", ") || "Una parte"} ya pagó`}
                 </span>
-                <span className="num">{formatMinor(x.totalMinor)}</span>
+                <span className="num text-right">
+                  {formatMinor(x.totalMinor)}
+                  {rateMicro && <span className="block text-xs opacity-70">{bs(x.totalMinor)}</span>}
+                </span>
               </li>
             ))}
             {onTheWay.length > 0 && (
@@ -388,7 +464,18 @@ export default function ClientCatalogView() {
                   <span className="num w-7 shrink-0 text-muted-foreground">{l.qty}×</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{l.name}</span>
-                    <span className={cn("text-xs", l.pending === 0 ? "text-brand" : "text-amber-600")}>
+                    {l.note && <span className="block text-xs text-muted-foreground">✎ {l.note}</span>}
+                    {l.parts.length > 0 && (
+                      <span className="block text-xs text-muted-foreground">
+                        Dividido: {l.parts.map((x) => `${guestNameOf(x.guestId)} ${formatMinor(x.unitPriceMinor)}`).join(" · ")}
+                        {canSplit && !l.parts[0].share!.staff && l.parts.some((x) => x.guestId === me?.id || x.share!.by === me?.id) && (
+                          <button type="button" className="ml-2 py-1 font-semibold text-foreground underline" onClick={() => void undoSplit(l.key)}>
+                            Deshacer
+                          </button>
+                        )}
+                      </span>
+                    )}
+                    <span className={cn("text-xs", l.pending === 0 ? "text-emerald-700" : "text-amber-600")}>
                       {l.pending === 0
                         ? "✓ servido"
                         : l.pending === l.qty
@@ -420,7 +507,10 @@ export default function ClientCatalogView() {
                       {g.name}
                       {g.id === me?.id ? " (tú)" : ""}
                     </span>
-                    <span className="num">{formatMinor(g.totalMinor)}</span>
+                    <span className="num text-right">
+                      {formatMinor(g.totalMinor)}
+                      {rateMicro && <span className="ml-2 opacity-75">{bs(g.totalMinor)}</span>}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -435,6 +525,15 @@ export default function ClientCatalogView() {
                 {rateMicro && <span className="block text-sm font-normal text-muted-foreground">{bs(confirmedTotal)}</span>}
               </span>
             </div>
+            {canSplit && (mySplittable.length > 0 || !individual) && (
+              <button
+                type="button"
+                onClick={() => setSplitMenu(true)}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-lg border bg-card text-sm font-semibold active:scale-[0.99]"
+              >
+                <Users className="h-4 w-4" /> Dividir
+              </button>
+            )}
           </section>
         )}
 
@@ -460,35 +559,38 @@ export default function ClientCatalogView() {
             </Button>
           </div>
         )}
+        </div>
         <div className="flex items-end justify-between">
-          <h2 className="display text-2xl">La carta</h2>
+          <h2 className="display text-2xl">{searching ? "Resultados" : "La carta"}</h2>
           <p className="num text-right text-xs text-muted-foreground">
-            {rateMicro && <span className="block">Tasa del día: Bs. {formatRate(rateMicro)}</span>}
-            {filtered.length} opciones
+            {rateMicro && <span className="block">{isRateStale(rate) ? `Tasa del ${formatRateDate(rate!.date)}` : "Tasa del día"}: Bs. {formatRate(rateMicro)}</span>}
+            {filtered.length} {filtered.length === 1 ? "opción" : "opciones"}
           </p>
         </div>
 
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed py-14 text-center text-muted-foreground">
             <UtensilsCrossed className="h-8 w-8" />
-            <p className="mt-2 text-sm">No hay productos en esta categoría.</p>
+            <p className="mt-2 text-sm">{searching ? `Nada en la carta con “${query.trim()}”.` : "No hay productos en esta categoría."}</p>
           </div>
         ) : (
           <ul className="divide-y rounded-xl border bg-card">
             {filtered.map((p) => {
               const qty = qtyOf(p.id);
-              const catName = categories.find((c) => c.id === p.categoryId)?.name;
+              const catName = catOf(p);
               return (
                 <li key={p.id} className={cn("flex items-center gap-3 p-3", qty > 0 && "bg-brand/[0.04]")}>
-                  <ProductThumb name={p.name} imageUrl={p.imageUrl} hint={catName} className="h-16 w-16 shrink-0" />
+                  <button type="button" onClick={() => setDetail(p)} aria-label={`Ver ${p.name}`} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                  <ProductThumb name={p.name} imageUrl={p.imageUrl} hint={catName} className={cn("shrink-0", p.imageUrl ? "h-24 w-24" : "h-16 w-16")} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold leading-tight">{p.name}</p>
-                    {p.description && <p className="truncate text-xs text-muted-foreground">{p.description}</p>}
+                    {p.description && <p className="line-clamp-2 text-xs text-muted-foreground">{p.description}</p>}
                     <p className="num mt-1 text-sm font-medium">
                       {formatMinor(p.priceMinor)}
                       {rateMicro && <span className="ml-2 text-xs font-normal text-muted-foreground">{bs(p.priceMinor)}</span>}
                     </p>
                   </div>
+                  </button>
                   {!canOrder ? null : qty === 0 ? (
                     <Button
                       size="icon"
@@ -535,12 +637,12 @@ export default function ClientCatalogView() {
             <button
               onClick={() => setSheetOpen(true)}
               disabled={draftCount === 0}
-              className="flex h-14 w-full items-center gap-3 rounded-full bg-primary px-5 text-primary-foreground transition active:scale-[0.99] disabled:bg-muted disabled:text-muted-foreground"
+              className="flex h-14 w-full items-center gap-3 rounded-full bg-brand px-5 text-brand-foreground transition active:scale-[0.99] disabled:bg-muted disabled:text-muted-foreground"
             >
               <span className="relative">
                 <ShoppingBag className="h-5 w-5" />
                 {draftCount > 0 && (
-                  <span className="num absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-bold text-white">
+                  <span className="num absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
                     {draftCount}
                   </span>
                 )}
@@ -571,9 +673,10 @@ export default function ClientCatalogView() {
             <DialogTitle>Tu pedido</DialogTitle>
             <DialogDescription>Revisa las cantidades. Al enviarlo pasa a la barra y ya no se puede cambiar desde aquí.</DialogDescription>
           </DialogHeader>
-          <ul className="max-h-64 space-y-2 overflow-y-auto">
+          <ul className="max-h-[50vh] space-y-2 overflow-y-auto">
             {draftLines.map((l) => (
-              <li key={l.productId} className="flex items-center gap-3 rounded-xl bg-muted/50 p-2.5">
+              <li key={l.productId} className="rounded-xl bg-muted/50 p-2.5">
+                <div className="flex items-center gap-3">
                 <ProductThumb name={l.product.name} imageUrl={l.product.imageUrl} className="h-10 w-10" />
                 <span className="flex-1 truncate text-sm font-medium">{l.product.name}</span>
                 <div className="flex items-center gap-1 rounded-full border bg-background">
@@ -601,6 +704,17 @@ export default function ClientCatalogView() {
                   {formatMinor(l.product.priceMinor * l.qty)}
                   {rateMicro && <span className="block text-xs text-muted-foreground">{bs(l.product.priceMinor * l.qty)}</span>}
                 </span>
+                </div>
+                <label className="mt-2 flex items-center gap-2 rounded-lg border bg-background px-2.5 focus-within:ring-2 focus-within:ring-brand">
+                  <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <input
+                    value={notes[l.productId] ?? ""}
+                    onChange={(e) => setNotes((n) => ({ ...n, [l.productId]: e.target.value.slice(0, 80) }))}
+                    placeholder="Nota: sin cebolla, término medio…"
+                    aria-label={`Nota para ${l.product.name}`}
+                    className="h-10 w-full bg-transparent text-sm focus:outline-none"
+                  />
+                </label>
               </li>
             ))}
           </ul>
@@ -632,7 +746,9 @@ export default function ClientCatalogView() {
             {([
               ["mine", "Solo lo mío", mineTotal],
               ["table", "Toda la mesa", confirmedTotal],
-            ] as const).map(([scope, label, amount]) => (
+            ] as const)
+              .filter(([scope]) => scope === "table" || mineTotal > 0)
+              .map(([scope, label, amount]) => (
               <button
                 key={scope}
                 onClick={() => askBill(scope)}
@@ -645,10 +761,117 @@ export default function ClientCatalogView() {
                 </span>
               </button>
             ))}
+            {canSplit && (
+              <button
+                onClick={() => {
+                  setBillOpen(false);
+                  setSplitting({ item: null });
+                }}
+                className="flex w-full items-center justify-between rounded-xl border p-4 text-left font-semibold transition-colors hover:bg-accent active:scale-[0.99]"
+              >
+                En partes iguales <ChevronRight className="h-4 w-4 text-muted-foreground" />
+              </button>
+            )}
           </div>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={splitMenu && canSplit} onOpenChange={setSplitMenu}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>¿Qué quieren dividir?</DialogTitle>
+            <DialogDescription>El total no cambia: solo se reparte entre varias personas.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {!individual && (
+              <SplitOption
+                label="Toda la cuenta"
+                hint="En partes iguales. Le avisamos al mesero y él la divide."
+                amount={formatMinor(confirmedTotal)}
+                onClick={() => {
+                  setSplitMenu(false);
+                  setSplitting({ item: null });
+                }}
+              />
+            )}
+            {mySplittable.map((row) => (
+              <SplitOption
+                key={row.key}
+                label={`${row.qty}× ${row.item.name}`}
+                hint={row.item.share ? `Ya dividido entre ${row.item.share.of}` : "Lo pediste tú"}
+                amount={formatMinor(row.item.share ? row.item.share.unitPriceMinor * row.item.share.qty : row.totalMinor)}
+                onClick={() => {
+                  setSplitMenu(false);
+                  setSplitting({ item: row.item });
+                }}
+              />
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <SplitDialog
+        open={!!splitting && canSplit}
+        onOpenChange={(v) => !v && setSplitting(null)}
+        title={splitting?.item ? `Dividir ${splitting.item.name}` : "Cuenta en partes iguales"}
+        description={splitting?.item ? "Cada quien verá su parte en su cuenta." : "¿Entre cuántos pagan toda la mesa?"}
+        totalMinor={
+          !splitting?.item
+            ? confirmedTotal
+            : splitting.item.share
+              ? splitting.item.share.unitPriceMinor * splitting.item.share.qty
+              : splitting.item.unitPriceMinor * splitting.item.qty
+        }
+        rateMicro={rateMicro}
+        guests={unpaidGuests}
+        initial={splitting?.item ? (me ? [me.id] : []) : unpaidGuests.map((g) => g.id)}
+        fixed={splitting?.item ? me?.id : undefined}
+        confirmLabel={splitting?.item ? "Dividir" : "Pedir la cuenta así"}
+        onConfirm={doSplit}
+      />
+
+      <Dialog open={!!detail} onOpenChange={(v) => !v && setDetail(null)}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto">
+          {detail && (
+            <>
+              <ProductThumb name={detail.name} imageUrl={detail.imageUrl} hint={catOf(detail)} className="aspect-[4/3] w-full" rounded="rounded-xl" />
+              <DialogHeader>
+                <DialogTitle className="text-xl">{detail.name}</DialogTitle>
+                <DialogDescription>{detail.description || catOf(detail)}</DialogDescription>
+              </DialogHeader>
+              <p className="num text-xl font-semibold">
+                {formatMinor(detail.priceMinor)}
+                {rateMicro && <span className="ml-2 text-sm font-normal text-muted-foreground">{bs(detail.priceMinor)}</span>}
+              </p>
+              {canOrder && (
+                <Button
+                  variant="brand"
+                  className="h-12 w-full"
+                  onClick={() => {
+                    addToDraft(tableId, detail.id, token);
+                    setDetail(null);
+                  }}
+                >
+                  <Plus className="h-4 w-4" /> Agregar a mi pedido
+                </Button>
+              )}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+function SplitOption({ label, hint, amount, onClick }: { label: string; hint: string; amount: string; onClick: () => void }) {
+  return (
+    <button onClick={onClick} className="flex w-full items-center justify-between gap-3 rounded-xl border p-4 text-left transition-colors hover:bg-accent active:scale-[0.99]">
+      <span className="min-w-0">
+        <span className="block truncate font-semibold">{label}</span>
+        <span className="block text-xs text-muted-foreground">{hint}</span>
+      </span>
+      <span className="num shrink-0 font-semibold">{amount}</span>
+    </button>
   );
 }
 
@@ -669,7 +892,10 @@ function NameInput({ value, onChange, className }: { value: string; onChange: (v
 }
 
 /** Qué pasó con lo que pidió el cliente: avisado → el mesero viene / pasa por caja. */
-function CallStatus({ call, amount, mine }: { call: CallRequest; amount?: string; mine?: boolean }) {
+function CallStatus({ call, totalMinor, rateMicro }: { call: CallRequest; totalMinor?: number; rateMicro?: number | null }) {
+  // Ya dividida por el personal: `totalMinor` es lo de esta persona, no hay que repartirlo otra vez.
+  const parts = call.split && !call.split.done ? call.split.guestIds.length + call.split.extra : 1;
+  const amount = totalMinor === undefined ? undefined : perPerson(totalMinor, parts);
   const answered = call.status === "acknowledged";
   const isBill = call.type === "bill_request";
   const who = call.by || "Tu mesero";
@@ -700,10 +926,11 @@ function CallStatus({ call, amount, mine }: { call: CallRequest; amount?: string
         <p className="font-bold">{title}</p>
         <p className="text-sm opacity-75">{text}</p>
       </div>
-      {amount && (
+      {amount !== undefined && (
         <p className="num shrink-0 text-right font-semibold">
-          {amount}
-          <span className="block text-[11px] font-normal opacity-70">{mine ? "solo lo tuyo" : "toda la mesa"}</span>
+          {formatMinor(amount)}
+          {rateMicro && <span className="block text-xs font-normal opacity-80">{formatBs(usdMinorToBsMinor(amount, rateMicro))}</span>}
+          <span className="block text-[11px] font-normal opacity-70">{parts > 1 ? `cada uno, entre ${parts}` : call.split?.done ? "tu parte" : call.scope === "mine" ? "solo lo tuyo" : "toda la mesa"}</span>
         </p>
       )}
     </section>

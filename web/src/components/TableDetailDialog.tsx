@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CheckCheck, CookingPot, Copy, DoorClosed, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Utensils } from "lucide-react";
+import { CheckCheck, CookingPot, Copy, DoorClosed, Plus, ReceiptText, RefreshCw, ShieldX, UserPlus, Users, Utensils } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,9 @@ import {
 import { ITEM_STATUS_LABEL, PAY_METHOD_LABEL, timeAgo } from "@/lib/labels";
 import { formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
 import { formatRateDate } from "@/lib/rate";
+import { groupShares } from "@/lib/shares";
+import { matches } from "@/lib/text";
+import { SplitDialog } from "@/components/SplitDialog";
 import { hasServer, publicBaseUrl, request } from "@/lib/sync";
 import { useStore } from "@/lib/store";
 import { toastAlert, toastDone, toastSuccess } from "@/lib/swal";
@@ -52,11 +55,13 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const [closing, setClosing] = useState<{ tableId: string; reason: string } | null>(null);
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState("");
+  const [note, setNote] = useState("");
+  /** null = cerrado; item null = toda la cuenta. */
+  const [splitting, setSplitting] = useState<{ item: OrderItem | null } | null>(null);
   const menu = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return products
       .filter((p) => p.active !== false && p.available)
-      .filter((p) => !q || p.name.toLowerCase().includes(q))
+      .filter((p) => matches(query, p.name, p.description))
       .slice(0, 40);
   }, [products, query]);
 
@@ -70,6 +75,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const canCharge = canManage || session?.role === "cashier";
 
   const active = items.filter((i) => i.status !== "voided");
+  const units = (list: OrderItem[]) => groupShares(list).reduce((a, row) => a + row.qty, 0);
   const pending = active.filter((i) => i.status === "pending");
   const paidPending = (order?.paidItems ?? []).filter((i) => i.status === "pending");
   const served = active.filter((i) => i.status === "served");
@@ -119,6 +125,22 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
     toastDone(`${mesa.label} cerrada`);
   };
 
+  const nameOf = (id?: string) => guests.find((g) => g.id === id)?.name ?? "sin asignar";
+  const wholeMinor = (item: OrderItem) => (item.share ? item.share.unitPriceMinor * item.share.qty : item.unitPriceMinor * item.qty);
+  const unpaidGuests = guests.filter((g) => !g.paidAt);
+  const divided = active.some((i) => i.share);
+  const doSplit = async (guestIds: string[], extra: number) => {
+    const item = splitting?.item;
+    const out = await request(item ? "item.split" : "order.split", { tableId: mesa!.id, itemId: item?.id, guestIds, extra });
+    if (!out.ok) return void toastAlert(out.error ?? "No se pudo dividir");
+    setSplitting(null);
+    toastDone(`Dividido entre ${guestIds.length + extra}`);
+  };
+  const undo = async (shareId?: string) => {
+    const out = await request(shareId ? "item.unsplit" : "order.unsplit", { tableId: mesa!.id, shareId });
+    if (!out.ok) toastAlert(out.error ?? "No se pudo deshacer");
+  };
+
   const copyLink = async () => {
     if (!mesa) return;
     const link = `${publicBaseUrl()}/m/${mesa.id}?k=${mesa.clientToken ?? ""}`;
@@ -143,13 +165,14 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
   const canVoid = (item: OrderItem) => canCharge || item.status === "pending";
 
   return (
+    <>
     <Dialog open={!!mesa} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2">
             {mesa?.label ?? "Mesa"}
             <Badge variant={isOpen ? "success" : "secondary"}>{isOpen ? "Abierta" : "Cerrada"}</Badge>
-            {isOpen && pending.length > 0 && <Badge variant="warning">{pending.length} por servir</Badge>}
+            {isOpen && pending.length > 0 && <Badge variant="warning">{groupShares(pending).length} por servir</Badge>}
           </DialogTitle>
           <DialogDescription>
             {mesa?.zone} · {mesa?.capacity} pax
@@ -162,11 +185,11 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
         {/* Resumen: lo pedido, lo entregado y lo que va de cuenta. */}
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="rounded-xl border p-2">
-            <p className="text-lg font-semibold">{active.reduce((a, i) => a + i.qty, 0)}</p>
+            <p className="text-lg font-semibold">{units(active)}</p>
             <p className="text-[11px] text-muted-foreground">Pedidos</p>
           </div>
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2">
-            <p className="text-lg font-semibold text-emerald-700">{served.reduce((a, i) => a + i.qty, 0)}</p>
+            <p className="text-lg font-semibold text-emerald-700">{units(served)}</p>
             <p className="text-[11px] text-emerald-700/80">Servidos</p>
           </div>
           <div
@@ -176,7 +199,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
             )}
           >
             <p className={cn("text-lg font-semibold", pending.length > 0 && "text-amber-700")}>
-              {pending.reduce((a, i) => a + i.qty, 0)}
+              {units(pending)}
             </p>
             <p className={cn("text-[11px] text-muted-foreground", pending.length > 0 && "text-amber-700/80")}>
               Por servir
@@ -261,6 +284,16 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
             >
               <DoorClosed className="h-4 w-4" /> Cerrar mesa
             </Button>
+            {hasServer() && active.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => setSplitting({ item: null })}>
+                <Users className="h-4 w-4" /> Partes iguales
+              </Button>
+            )}
+            {hasServer() && divided && (
+              <Button size="sm" variant="ghost" onClick={() => void undo()}>
+                Deshacer divisiones
+              </Button>
+            )}
           </div>
         )}
 
@@ -328,7 +361,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
 
         {isOpen && paidPending.length > 0 && (
           <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            <strong>Pagado, falta servir:</strong> {paidPending.map((i) => `${i.qty}× ${i.name}`).join(", ")}
+            <strong>Pagado, falta servir:</strong> {groupShares(paidPending).map((row) => `${row.qty}× ${row.item.name}`).join(", ")}
           </p>
         )}
 
@@ -350,23 +383,29 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                   Ronda {round}
                 </p>
                 <ul className="space-y-1.5">
-                  {list.map((item) => (
+                  {groupShares(list).map(({ key, item, qty, totalMinor: rowMinor, parts }) => (
                     <li
-                      key={item.id}
+                      key={key}
                       className={cn("space-y-1.5 rounded-xl border p-2.5", item.status === "voided" && "opacity-60")}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className={cn("truncate text-sm font-medium", item.status === "voided" && "line-through")}>
-                            {item.qty}× {item.name}
+                            {qty}× {item.name}
                           </p>
+                          {item.note && <p className="text-sm font-semibold text-amber-700">✎ {item.note}</p>}
+                          {parts.length > 0 && (
+                            <p className="text-xs text-muted-foreground">
+                              Dividido: {parts.map((x) => `${nameOf(x.guestId)} ${formatMinor(x.unitPriceMinor)}`).join(" · ")}
+                            </p>
+                          )}
                           <p className="text-[11px] text-muted-foreground">
-                            {formatMinor(item.unitPriceMinor)} c/u
+                            {formatMinor(item.share?.unitPriceMinor ?? item.unitPriceMinor)} c/u
                             {item.status === "served" && item.servedAt ? ` · servido ${timeAgo(item.servedAt)}` : ""}
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-sm">
-                          {formatMinor(item.unitPriceMinor * item.qty)}
+                          {formatMinor(rowMinor)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
@@ -381,7 +420,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                         >
                           {ITEM_STATUS_LABEL[item.status]}
                         </Badge>
-                        {isOpen && guests.length > 0 && item.status !== "voided" && (
+                        {isOpen && guests.length > 0 && parts.length === 0 && item.status !== "voided" && (
                           <select
                             value={item.guestId ?? ""}
                             onChange={(e) => assignItem(mesa!.id, item.id, e.target.value)}
@@ -397,6 +436,16 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                           </select>
                         )}
                         <div className="flex items-center gap-1">
+                          {isOpen && hasServer() && item.status !== "voided" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2"
+                              onClick={() => (parts.length > 0 ? void undo(key) : setSplitting({ item }))}
+                            >
+                              {parts.length > 0 ? "Juntar" : "Dividir"}
+                            </Button>
+                          )}
                           {isOpen && item.status !== "voided" && (
                             <Button
                               size="sm"
@@ -507,12 +556,20 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
               placeholder="Buscar producto"
               className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
             />
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value.slice(0, 80))}
+              placeholder="Nota (antes de tocar el producto): sin cebolla…"
+              aria-label="Nota para el próximo producto"
+              className={cn("h-9 w-full rounded-lg border border-input bg-background px-3 text-sm", note.trim() && "border-amber-400 bg-amber-50 font-medium")}
+            />
             <div className="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
               {menu.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => {
-                    addItem(mesa!.id, p.id, guestTarget);
+                    addItem(mesa!.id, p.id, guestTarget, note);
+                    setNote("");
                     toastSuccess(`${p.name} → ${mesa!.label}`);
                   }}
                   className="rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-emerald-50 active:scale-[0.98]"
@@ -542,6 +599,19 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
         </div>
       </DialogContent>
     </Dialog>
+      <SplitDialog
+        open={!!splitting && isOpen}
+        onOpenChange={(v) => !v && setSplitting(null)}
+        title={splitting?.item ? `Dividir ${splitting.item.name}` : "Dividir la cuenta en partes iguales"}
+        description="El total no cambia. Cada parte se cobra por separado en Caja."
+        totalMinor={splitting?.item ? wholeMinor(splitting.item) : totalMinor}
+        rateMicro={rateMicro}
+        guests={unpaidGuests}
+        initial={splitting?.item ? (splitting.item.guestId ? [splitting.item.guestId] : []) : unpaidGuests.map((g) => g.id)}
+        confirmLabel="Dividir"
+        onConfirm={doSplit}
+      />
+    </>
   );
 }
 

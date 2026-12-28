@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, BellRing, Calculator, Plus, Printer, ReceiptText, Trash2 } from "lucide-react";
+import { AlertTriangle, BellRing, Calculator, Users, Plus, Printer, ReceiptText, Trash2 } from "lucide-react";
 import { AlertsStrip } from "@/components/AlertsStrip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,7 +8,9 @@ import { Input } from "@/components/ui/input";
 import { AppShell } from "@/components/AppShell";
 import { PAY_METHOD_CURRENCY } from "@/lib/labels";
 import { bsMinorToUsdMinor, formatBs, formatMinor, formatRate, usdMinorToBsMinor } from "@/lib/money";
+import { SplitDialog } from "@/components/SplitDialog";
 import { useAlertNotifications } from "@/lib/notify";
+import { shareTag } from "@/lib/shares";
 import { formatRateDate, isRateStale, todayCaracas } from "@/lib/rate";
 import { useStore } from "@/lib/store";
 import { toastAlert, toastSuccess } from "@/lib/swal";
@@ -73,6 +75,21 @@ export default function CashierPosView() {
   const billCalls = alerts.filter((a) => a.type === "bill_request" && (a.status === "pending" || a.status === "acknowledged"));
   const askedFor = (guestId: string) =>
     billCalls.some((a) => a.tableId === activeOrder?.tableId && a.scope === "mine" && a.guestId === guestId);
+
+  const [splitOpen, setSplitOpen] = useState(false);
+  const unpaidGuests = guests.filter((g) => !g.paidAt);
+  const doSplit = async (guestIds: string[], extra: number) => {
+    const out = await request("order.split", { tableId: activeOrder!.tableId, guestIds, extra });
+    if (!out.ok) return void toastAlert(out.error ?? "No se pudo dividir");
+    setSplitOpen(false);
+    choose(null);
+    toastSuccess(`Cuenta dividida entre ${guestIds.length + extra}`);
+  };
+  const undoSplit = async () => {
+    const out = await request("order.unsplit", { tableId: activeOrder!.tableId });
+    if (out.ok) choose(null);
+    else toastAlert(out.error ?? "No se pudo deshacer");
+  };
 
   // Al cambiar lo que se cobra, los montos tecleados ya no valen.
   const choose = (ids: string[] | null) => {
@@ -300,6 +317,18 @@ export default function CashierPosView() {
                 </div>
               </div>
             )}
+            {liveItems.length > 0 && hasServer() && (
+              <div className="mb-4 flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => setSplitOpen(true)}>
+                  <Users className="h-4 w-4" /> Dividir en partes iguales
+                </Button>
+                {liveItems.some((i) => i.share) && (
+                  <Button size="sm" variant="ghost" onClick={() => void undoSplit()}>
+                    Deshacer división
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               {liveItems.map((i) => (
                 <label
@@ -316,6 +345,7 @@ export default function CashierPosView() {
                   <span className="num w-7 text-muted-foreground">{i.qty}×</span>
                   <span className="flex-1">
                     {i.name}
+                    {shareTag(i)}
                     {nameOf(i.guestId) && <span className="ml-1.5 text-xs text-muted-foreground">{nameOf(i.guestId)}</span>}
                   </span>
                   <span className="num">{formatMinor(i.unitPriceMinor * i.qty)}</span>
@@ -504,7 +534,7 @@ export default function CashierPosView() {
               <p className="text-center">{fiscal?.enabled ? "Factura" : "Nota de Consumo"}</p>
               <div className="my-2 border-t border-dashed" />
               {chosen.map((i) => (
-                <p key={i.id}>{i.qty}x {i.name} ... {formatMinor(i.unitPriceMinor * i.qty)}</p>
+                <p key={i.id}>{i.qty}x {i.name}{shareTag(i)} ... {formatMinor(i.unitPriceMinor * i.qty)}</p>
               ))}
               <div className="my-2 border-t border-dashed" />
               {igtf > 0 && <p className="text-right">IGTF {formatMinor(igtf)}</p>}
@@ -523,6 +553,18 @@ export default function CashierPosView() {
           {recentCard}
         </section>
       </div>
+      <SplitDialog
+        open={splitOpen}
+        onOpenChange={setSplitOpen}
+        title="Dividir en partes iguales"
+        description="Cada parte queda a nombre de una persona y se cobra por separado."
+        totalMinor={gross + restMinor}
+        rateMicro={rateMicro}
+        guests={unpaidGuests}
+        initial={unpaidGuests.map((g) => g.id)}
+        confirmLabel="Dividir"
+        onConfirm={doSplit}
+      />
     </AppShell>
   );
 }

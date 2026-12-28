@@ -2,6 +2,7 @@ import { CheckCheck, CookingPot, Utensils } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { groupShares, type ItemRow } from "@/lib/shares";
 import { useStore } from "@/lib/store";
 import { toastDone } from "@/lib/swal";
 import { cn } from "@/lib/utils";
@@ -24,9 +25,10 @@ export function ServiceBoard({ className }: { className?: string }) {
       const items = [...(orders[m.id]?.items ?? []), ...(orders[m.id]?.paidItems ?? [])];
       return {
         mesa: m,
-        nameOf: (id?: string) => orders[m.id]?.guests?.find((g) => g.id === id)?.name,
-        pending: items.filter((i) => i.status === "pending"),
-        served: items.filter((i) => i.status === "served"),
+        namesOf: (row: ItemRow) =>
+          [...new Set((row.parts.length ? row.parts : [row.item]).map((i) => orders[m.id]?.guests?.find((g) => g.id === i.guestId)?.name).filter(Boolean))].join(", "),
+        pending: groupShares(items.filter((i) => i.status === "pending")),
+        served: groupShares(items.filter((i) => i.status === "served")),
       };
     })
     .filter((r) => r.pending.length > 0);
@@ -51,7 +53,7 @@ export function ServiceBoard({ className }: { className?: string }) {
         </Card>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {rows.map(({ mesa, nameOf, pending, served }) => (
+          {rows.map(({ mesa, namesOf, pending, served }) => (
             <Card key={mesa.id} className="border-emerald-200">
               <CardContent className="space-y-2 p-4">
                 <div className="flex items-center justify-between gap-2">
@@ -60,13 +62,14 @@ export function ServiceBoard({ className }: { className?: string }) {
                 </div>
 
                 <ul className="space-y-1.5">
-                  {pending.map((item) => (
-                    <li key={item.id} className="flex items-center justify-between gap-2 rounded-lg border bg-card px-2 py-1.5">
+                  {pending.map(({ key, item, qty, ...row }) => (
+                    <li key={key} className="flex items-center justify-between gap-2 rounded-lg border bg-card px-2 py-1.5">
                       <span className="min-w-0 text-sm">
-                        <span className="font-mono text-xs text-muted-foreground">{item.qty}×</span> {item.name}
+                        <span className="font-mono text-xs text-muted-foreground">{qty}×</span> {item.name}
                         <span className="ml-1 text-[11px] text-muted-foreground">
-                          {nameOf(item.guestId) ? `para ${nameOf(item.guestId)}` : `ronda ${item.round}`}
+                          {namesOf({ key, item, qty, ...row }) ? `para ${namesOf({ key, item, qty, ...row })}` : `ronda ${item.round}`}
                         </span>
+                        {item.note && <span className="block font-semibold text-amber-700">✎ {item.note}</span>}
                       </span>
                       <Button
                         size="sm"
@@ -101,15 +104,15 @@ export function ServiceBoard({ className }: { className?: string }) {
                 {served.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 border-t pt-2">
                     <span className="text-[11px] text-muted-foreground">Servidos:</span>
-                    {served.map((item) => (
+                    {served.map(({ key, item, qty }) => (
                       <button
-                        key={item.id}
+                        key={key}
                         type="button"
                         title="Devolver a preparación"
                         onClick={() => setItemServed(mesa.id, item.id, false)}
                         className="rounded-full border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent"
                       >
-                        {item.qty}× {item.name} ↺
+                        {qty}× {item.name} ↺
                       </button>
                     ))}
                   </div>

@@ -120,9 +120,9 @@ interface AppState {
   rotateJoinCode: (tableId: string) => void;
   addToDraft: (tableId: string, productId: string, clientToken?: string) => void;
   setDraftQty: (tableId: string, productId: string, qty: number, clientToken?: string) => void;
-  confirmRound: (tableId: string, clientToken?: string) => Promise<void>;
+  confirmRound: (tableId: string, clientToken?: string, notes?: Record<string, string>) => Promise<void>;
 
-  addItem: (tableId: string, productId: string, guestId?: string) => void;
+  addItem: (tableId: string, productId: string, guestId?: string, note?: string) => void;
   voidItem: (tableId: string, itemId: string, reason: string) => void;
   /** Marca (o desmarca) un ítem como servido: es lo que ve el cliente al instante. */
   setItemServed: (tableId: string, itemId: string, served: boolean) => void;
@@ -130,7 +130,7 @@ interface AppState {
   serveAll: (tableId: string) => void;
 
   payOrder: (tableId: string, payments: Omit<Payment, "id">[]) => void;
-  callWaiter: (tableId: string, type: CallRequest["type"], clientToken?: string, scope?: "mine" | "table") => void;
+  callWaiter: (tableId: string, type: CallRequest["type"], clientToken?: string, scope?: "mine" | "table", split?: CallRequest["split"]) => void;
   acknowledgeAlert: (id: string, reply?: "table" | "cashier") => void;
   resolveAlert: (id: string) => void;
 
@@ -377,14 +377,14 @@ export const useStore = create<AppState>()(
     remote("draft.qty", { tableId, productId, qty, token: clientToken });
   },
 
-  confirmRound: async (tableId, clientToken) => {
+  confirmRound: async (tableId, clientToken, notes = {}) => {
     if (!clientAuthorized(get(), tableId, clientToken)) return;
     const guestId = myGuestId(tableId);
     const draft = (get().drafts[tableId] ?? []).filter((c) => c.guestId === guestId);
     if (draft.length === 0) return;
     // El "servidor" valida precios; el frontend solo envía ids + cantidades.
     await confirmRoundMock(tableId, draft);
-    remote("draft.confirm", { tableId, token: clientToken });
+    remote("draft.confirm", { tableId, token: clientToken, notes });
     set((s) => {
       const order = s.orders[tableId];
       if (!order) return {};
@@ -400,6 +400,7 @@ export const useStore = create<AppState>()(
           round: 1,
           locked: true,
           guestId,
+          note: notes[p.id]?.trim() || undefined,
         };
       });
       return {
@@ -413,7 +414,7 @@ export const useStore = create<AppState>()(
     ws.emit("order.confirmed", { tableId });
   },
 
-  addItem: (tableId, productId, guestId) => {
+  addItem: (tableId, productId, guestId, note) => {
     const p = get().products.find((x) => x.id === productId)!;
     set((s) => {
       const order = s.orders[tableId];
@@ -428,6 +429,7 @@ export const useStore = create<AppState>()(
         round: 1,
         locked: true,
         guestId: guestId || undefined,
+        note: note?.trim() || undefined,
       };
       return {
         orders: {
@@ -436,7 +438,7 @@ export const useStore = create<AppState>()(
         },
       };
     });
-    remote("item.add", { tableId, productId, guestId });
+    remote("item.add", { tableId, productId, guestId, note });
   },
 
   voidItem: (tableId, itemId, reason) => {
@@ -444,13 +446,14 @@ export const useStore = create<AppState>()(
     set((s) => {
       const order = s.orders[tableId];
       if (!order) return {};
+      const group = order.items.find((it) => it.id === itemId)?.share?.id;
       return {
         orders: {
           ...s.orders,
           [tableId]: {
             ...order,
             items: order.items.map((it) =>
-              it.id === itemId ? { ...it, status: "voided" as const } : it,
+              it.id === itemId || (group && it.share?.id === group) ? { ...it, status: "voided" as const } : it,
             ),
           },
         },
@@ -468,8 +471,9 @@ export const useStore = create<AppState>()(
     set((s) => {
       const order = s.orders[tableId];
       if (!order) return {};
+      const group = [...order.items, ...(order.paidItems ?? [])].find((it) => it.id === itemId)?.share?.id;
       const mark = (it: OrderItem): OrderItem =>
-        it.id === itemId ? { ...it, status: served ? "served" : "pending", servedAt: served ? now() : undefined } : it;
+        it.id === itemId || (group && it.share?.id === group) ? { ...it, status: served ? "served" : "pending", servedAt: served ? now() : undefined } : it;
       return {
         orders: {
           ...s.orders,
@@ -543,14 +547,14 @@ export const useStore = create<AppState>()(
     ws.emit("order.paid", { tableId, payments: full, totalMinor });
   },
 
-  callWaiter: (tableId, type, clientToken, scope = "table") => {
+  callWaiter: (tableId, type, clientToken, scope = "table", split) => {
     const guestId = myGuestId(tableId);
     const guestName = get().orders[tableId]?.guests?.find((g) => g.id === guestId)?.name;
-    const call: CallRequest = { id: uid("call"), tableId, type, status: "pending", createdAt: now(), guestId, guestName, scope };
+    const call: CallRequest = { id: uid("call"), tableId, type, status: "pending", createdAt: now(), guestId, guestName, scope, split };
     set((s) => ({
       alerts: [call, ...s.alerts.filter((a) => !(a.tableId === tableId && a.type === type && a.guestId === guestId))],
     }));
-    remote("call.create", { tableId, type, scope, token: clientToken });
+    remote("call.create", { tableId, type, scope, split, token: clientToken });
     ws.emit("call.created", call);
   },
 
