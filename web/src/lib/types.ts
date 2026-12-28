@@ -108,6 +108,8 @@ export interface Order {
   paid?: PartialPayment[];
   /** Ya pagado pero aún sin servir (no suma a la cuenta). */
   paidItems?: OrderItem[];
+  /** Último pedido enviado por un cliente (solo lo ve el personal). */
+  lastRound?: { round: number; at: number; guest?: string; units: number };
   /** Mesa cerrada sin cobrar: no es una venta. */
   cancelled?: boolean;
   openedAt: number;
@@ -143,6 +145,16 @@ export interface Payment {
   /** Tasa usada en ese cobro (Bs por USD × 10.000) y su día. */
   fxRateMicro?: number;
   fxDate?: string;
+  /** Cuenta del local que recibió el Pago Móvil (copia al momento de cobrar). */
+  account?: { id: string; label: string };
+}
+
+/** Cuenta del local que recibe Pago Móvil. Se editan en Ajustes. */
+export interface MobileAccount {
+  id: string;
+  bank: string;
+  phone: string;
+  document: string;
 }
 
 /** Tasa oficial del día, guardada en enteros: Bs por USD × 10.000. */
@@ -195,6 +207,7 @@ export interface Settings {
     series: string;
   };
   printers?: { kitchen: string; receipt: string; receiptCopies: number };
+  mobileAccounts?: MobileAccount[];
 }
 
 export interface SaleDocument {
@@ -239,6 +252,7 @@ export interface ShiftReport {
   paidMinor: number;
   averageMinor: number;
   byMethod: Record<string, MethodTotals>;
+  byAccount?: Record<string, { label: string; count: number; vesMinor: number }>;
   voids: { count: number; amountMinor: number };
   rates: number[];
   notas: { first: string; last: string; count: number } | null;

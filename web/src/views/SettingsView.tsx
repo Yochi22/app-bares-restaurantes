@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { Palette, Upload, CheckCircle2, DatabaseBackup, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
+import { Palette, Plus, Smartphone, Trash2, Upload, CheckCircle2, DatabaseBackup, FileJson, KeyRound, Printer, Store, TriangleAlert } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +9,7 @@ import { shrinkImage } from "@/lib/image";
 import { useStore } from "@/lib/store";
 import { toastAlert, toastSuccess } from "@/lib/swal";
 import { hasServer, request, staffFetch } from "@/lib/sync";
-import type { FiscalDriver, FiscalInfo, PrinterStatus, Settings } from "@/lib/types";
+import type { FiscalDriver, FiscalInfo, MobileAccount, PrinterStatus, Settings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -173,6 +173,55 @@ function BrandCard({ business, onChange }: { business: Settings["business"]; onC
   );
 }
 
+// Solo sugerencias al escribir: se puede poner cualquier banco.
+const BANKS = [
+  "Banesco", "Banco de Venezuela", "Mercantil", "BBVA Provincial", "BNC", "Bancamiga", "Banplus", "Bancaribe", "Banco Exterior",
+  "BFC", "Banco del Tesoro", "Banco Plaza", "Venezolano de Crédito", "100% Banco", "Banco Activo", "Bancrecer", "Banco Caroní",
+  "Sofitasa", "DelSur", "Mi Banco", "R4",
+];
+
+/** Cuentas donde el local recibe Pago Móvil: la caja elige una en cada cobro. */
+function MobileAccountsCard({ accounts, onChange }: { accounts: MobileAccount[]; onChange: (accounts: MobileAccount[]) => void }) {
+  const set = (index: number, patch: Partial<MobileAccount>) => onChange(accounts.map((a, i) => (i === index ? { ...a, ...patch } : a)));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Smartphone className="h-4 w-4" /> Cuentas de Pago Móvil</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-muted-foreground">
+          Al cobrar un Pago Móvil, la caja elige a cuál llegó. Quitar o cambiar una cuenta no altera los cobros ya hechos.
+        </p>
+        <datalist id="bancos">{BANKS.map((b) => <option key={b} value={b} />)}</datalist>
+        {accounts.map((a, i) => (
+          <div key={a.id || i} className="grid items-end gap-2 rounded-xl border p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
+            <Field label="Banco">
+              <Input list="bancos" placeholder="Banesco" maxLength={40} value={a.bank} onChange={(e) => set(i, { bank: e.target.value })} />
+            </Field>
+            <Field label="Teléfono">
+              <Input inputMode="tel" placeholder="0414-1234567" maxLength={20} value={a.phone} onChange={(e) => set(i, { phone: e.target.value })} />
+            </Field>
+            <Field label="Cédula o RIF">
+              <Input placeholder="V-12345678" maxLength={15} value={a.document} onChange={(e) => set(i, { document: e.target.value.toUpperCase() })} />
+            </Field>
+            <Button variant="ghost" size="icon" aria-label={`Quitar cuenta ${a.bank}`} onClick={() => onChange(accounts.filter((_, k) => k !== i))}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+        ))}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={accounts.length >= 20}
+          onClick={() => onChange([...accounts, { id: `pm-${Date.now().toString(36)}`, bank: "", phone: "", document: "" }])}
+        >
+          <Plus className="h-4 w-4" /> Añadir cuenta
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function SettingsView() {
   const settings = useStore((s) => s.settings);
   const printStatus = useStore((s) => s.printStatus);
@@ -288,6 +337,8 @@ export default function SettingsView() {
         </Card>
 
         <BrandCard business={business} onChange={setBusiness} />
+
+        <MobileAccountsCard accounts={form.mobileAccounts ?? []} onChange={(mobileAccounts) => setForm({ ...form, mobileAccounts })} />
 
         <Card>
           <CardHeader>

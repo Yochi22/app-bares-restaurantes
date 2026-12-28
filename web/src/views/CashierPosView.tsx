@@ -31,7 +31,12 @@ interface PayLine {
   method: PayMethod;
   amount: string;
   reference: string;
+  /** Cuenta del local que recibió el Pago Móvil. */
+  accountId?: string;
 }
+
+/** Los números de la referencia, sin espacios ni guiones. */
+const refDigits = (text: string) => text.replace(/[\s-]/g, "");
 
 export default function CashierPosView() {
   const orders = useStore((s) => s.orders);
@@ -119,7 +124,17 @@ export default function CashierPosView() {
   const change = paidMinor > total ? paidMinor - total : 0;
   // Cobrar en bolívares sin tasa del día sería inventarse el precio: se bloquea.
   const missingRate = payLines.some((l) => PAY_METHOD_CURRENCY[l.method] === "VES" && !rateMicro);
-  const canPay = total > 0 && paidMinor >= total && !missingRate;
+  const accounts = settings?.mobileAccounts ?? [];
+  // Con una sola cuenta no hay nada que elegir.
+  const accountOf = (l: PayLine) => (accounts.length === 1 ? accounts[0] : accounts.find((a) => a.id === l.accountId));
+  /** Qué le falta a un Pago Móvil para poder buscarlo después en el banco. */
+  const mobileMissing = (l: PayLine): string | null => {
+    if (l.method !== "pago_movil") return null;
+    if (accounts.length > 0 && !accountOf(l)) return "Elige a qué cuenta llegó el pago móvil.";
+    return /^\d{4,20}$/.test(refDigits(l.reference)) ? null : "Escribe la referencia del pago móvil (mínimo 4 números).";
+  };
+  const missingMobile = payLines.filter((l) => toUsdMinor(l) > 0).map(mobileMissing).find(Boolean);
+  const canPay = total > 0 && paidMinor >= total && !missingRate && !missingMobile;
 
   const setLine = (index: number, patch: Partial<PayLine>) =>
     setPayLines((ls) => ls.map((l, i) => (i === index ? { ...l, ...patch } : l)));
@@ -146,7 +161,7 @@ export default function CashierPosView() {
     if (!activeOrder || !canPay || paying) return;
     const payments = payLines
       .filter((l) => toUsdMinor(l) > 0)
-      .map((l): Omit<Payment, "id"> => {
+      .map((l): Omit<Payment, "id"> & { accountId?: string } => {
         const originalMinor = Math.round((Number(l.amount.replace(",", ".")) || 0) * 100);
         const amountMinor = toUsdMinor(l);
         if (PAY_METHOD_CURRENCY[l.method] === "VES" && rate) {
@@ -158,6 +173,7 @@ export default function CashierPosView() {
             fxRateMicro: rate.bsPerUsdMicro,
             fxDate: rate.date,
             reference: l.reference || "—",
+            accountId: l.method === "pago_movil" ? accountOf(l)?.id : undefined,
           };
         }
         return { method: l.method, amountMinor, currency: "USD", reference: l.reference || "—" };
@@ -421,7 +437,7 @@ export default function CashierPosView() {
                     <select
                       className="h-9 flex-1 rounded-lg border border-input bg-background px-2 text-sm"
                       value={line.method}
-                      onChange={(e) => setLine(i, { method: e.target.value as PayMethod })}
+                      onChange={(e) => setLine(i, { method: e.target.value as PayMethod, reference: "", accountId: undefined })}
                     >
                       {methodOptions.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                     </select>
@@ -447,8 +463,52 @@ export default function CashierPosView() {
                         {currency === "VES" ? "Bs." : "USD"}
                       </span>
                     </div>
-                    <Input placeholder="Ref." value={line.reference} onChange={(e) => setLine(i, { reference: e.target.value })} className="w-24" />
+                    {line.method !== "pago_movil" && (
+                      <Input placeholder="Ref." value={line.reference} onChange={(e) => setLine(i, { reference: e.target.value })} className="w-24" />
+                    )}
                   </div>
+                  {line.method === "pago_movil" && (
+                    <div className="space-y-2">
+                      {accounts.length > 0 ? (
+                        <div role="radiogroup" aria-label="Cuenta que recibió el pago móvil" className="space-y-1">
+                          <p className="text-xs font-semibold">¿A qué cuenta llegó?</p>
+                          {accounts.map((a) => {
+                            const on = accountOf(line)?.id === a.id;
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={on}
+                                onClick={() => setLine(i, { accountId: a.id })}
+                                className={cn(
+                                  "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors",
+                                  on ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-accent",
+                                )}
+                              >
+                                <span className="min-w-0 truncate font-medium">{a.bank}</span>
+                                <span className="num shrink-0 text-right text-xs opacity-80">
+                                  {a.phone}
+                                  {a.document && <span className="block">{a.document}</span>}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-amber-700">Gerencia aún no ha cargado las cuentas de Pago Móvil (Ajustes).</p>
+                      )}
+                      <Input
+                        inputMode="numeric"
+                        className="font-mono"
+                        placeholder="Referencia (obligatoria)"
+                        aria-label="Referencia del pago móvil"
+                        maxLength={24}
+                        value={line.reference}
+                        onChange={(e) => setLine(i, { reference: e.target.value.replace(/[^\d\s-]/g, "") })}
+                      />
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-muted-foreground">
                       {currency === "VES"
@@ -519,6 +579,7 @@ export default function CashierPosView() {
                   {(activeOrder?.paid?.length ?? 0) > 0 ? "Todo pagado: cerrar mesa" : "Sin consumo: cerrar mesa"}
                 </Button>
               )}
+              {missingMobile && !missingRate && <p className="text-center text-xs text-amber-700">{missingMobile}</p>}
               {missingRate && (
                 <p className="text-center text-[11px] text-amber-700">
                   Cobrar en bolívares necesita la tasa del día (Gerencia → Tasa BCV).

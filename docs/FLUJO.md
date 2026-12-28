@@ -154,7 +154,9 @@ de la lista y vuelve a sonar cada 20 segundos en Salón, Caja y Gerencia hasta q
   tanto suena con ese toque.
 - **No suena** con el teléfono bloqueado, en modo silencio o con la app en segundo plano. La pantalla
   de Caja, siempre abierta y con parlante, es la que no debe fallar.
-- No suena al abrir la app con avisos viejos, ni cuando entra un pedido: solo con llamados.
+- **Pedido nuevo**: cuando un cliente envía su pedido suenan dos campanadas más graves, distintas de las
+  del llamado, y sale de qué mesa es. Lo que anota el propio mesero no suena.
+- No suena al abrir la app por lo que ya estaba pendiente.
 
 ### Notas para cocina
 
@@ -169,6 +171,14 @@ producto. Sale en el tablero, en la cuenta y en la comanda impresa (`>> sin cebo
   toque (**Dividir entre N**). Quien no tiene celular entra como *Persona 1, 2…*
 - Los centavos que sobran se reparten: nadie paga más de 1 centavo que otro. Se sirve y se anula
   completo, y no se puede deshacer si alguien ya pagó su parte.
+
+### Pago Móvil
+
+- La **referencia es obligatoria** (mínimo 4 números) y hay que elegir **a qué cuenta llegó**.
+- Las cuentas (banco, teléfono, cédula o RIF) las edita gerencia en **Ajustes → Cuentas de Pago Móvil**.
+  Si hay una sola, queda elegida; si no hay ninguna, la caja puede cobrar solo con la referencia.
+- El **Corte de caja** suma lo recibido en cada cuenta para compararlo con el banco. Cambiar o quitar una
+  cuenta no altera los cobros ya hechos y queda en la auditoría.
 
 ### Logo, color y fotos
 

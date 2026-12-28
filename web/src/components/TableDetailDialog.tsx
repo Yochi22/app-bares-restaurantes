@@ -518,6 +518,7 @@ export function TableDetailDialog({ tableId, onOpenChange, onActivate }: Props) 
                 <span>
                   {PAY_METHOD_LABEL[p.method] ?? p.method}
                   {p.reference && p.reference !== "—" ? ` · ${p.reference}` : ""}
+                  {p.account && <span className="block text-xs text-muted-foreground">a {p.account.label}</span>}
                 </span>
                 <span className="text-right font-mono">
                   {p.currency === "VES" && p.originalMinor ? formatBs(p.originalMinor) : formatMinor(p.amountMinor)}

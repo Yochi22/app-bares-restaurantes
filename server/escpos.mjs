@@ -134,6 +134,8 @@ export function shiftTicket(z, business) {
   for (const [m, row] of Object.entries(z.byMethod)) {
     if (!row.count) continue;
     t.cols(`${METHOD[m] ?? m} (${row.count})`, row.vesMinor ? ves(row.vesMinor) : usd(row.usdMinor));
+    if (m !== "pago_movil") continue;
+    for (const acc of Object.values(z.byAccount ?? {})) t.cols(`  ${acc.label} (${acc.count})`, ves(acc.vesMinor));
   }
   if (z.voids.count) t.line().cols(`Anulados (${z.voids.count})`, usd(z.voids.amountMinor));
   if (z.arqueo?.lines.length) {

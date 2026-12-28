@@ -23,7 +23,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, r
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
-import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
+import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, checkMobilePayment, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
 import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
 import { issueFiscal, validateProfile } from "./fiscal.mjs";
 import { listBackups, prune, snapshot } from "./backup.mjs";
@@ -932,7 +932,11 @@ const handlers = {
         note: cleanNote(p.notes && Object.hasOwn(p.notes, product.id) ? p.notes[product.id] : ""),
       };
     });
-    const next = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, ...items] };
+    // `lastRound` = lo último que mandó un cliente: con eso suena el aviso en el salón.
+    // Lo que teclea el mesero o el dividir la cuenta no lo cambian.
+    const guest = (order.guests ?? []).find((g) => g.id === guestId)?.name;
+    const lastRound = { round, at: now(), guest, units: items.reduce((acc, it) => acc + it.qty, 0) };
+    const next = { ...order, guests: reopenGuest(order, guestId), items: [...order.items, ...items], lastRound };
     s.orders[mesa.id] = next;
     s.drafts[mesa.id] = draftOf(s, mesa.id).filter((c) => c.guestId !== guestId);
     queuePrint("kitchen", comandaTicket({ mesa: mesa.label, round, items, waiter: mesa.waiter, guest: guestNames(next, items)[0], at: now() }));
@@ -1199,7 +1203,7 @@ const handlers = {
       const expected = Math.round((originalMinor * 10_000) / fxRateMicro);
       if (Math.abs(expected - amountMinor) > 1) throw new Error("el monto en bolívares no cuadra con la tasa del día");
       return { ...payment, originalMinor, fxRateMicro, fxDate: s.rate.date };
-    });
+    }).map((payment, i) => checkMobilePayment(payment, lines[i].accountId, s.settings.mobileAccounts));
     const gross = orderTotal(order);
     const total = gross + igtfFor(gross, payments, s.settings.fiscal);
     const paid = payments.reduce((acc, pay) => acc + pay.amountMinor, 0);
@@ -1262,6 +1266,9 @@ const handlers = {
       .join(" + ");
     const part = closes ? "" : ` · parcial${names.length ? ` ${names.join(", ")}` : ""}`;
     audit(s, `order.cobrar (${document.series}-${document.number} · ${detail || "sin monto"}${part})`, actor, "order");
+    for (const x of payments.filter((pay) => pay.method === "pago_movil")) {
+      audit(s, `pago_movil.recibir (${document.series}-${document.number} · ref ${x.reference}${x.account ? ` · ${x.account.label}` : ""})`, actor, "order");
+    }
   },
 
   "order.reprint": (s, p) => {
@@ -1300,7 +1307,14 @@ const handlers = {
     if (next.fiscal.enabled !== before.fiscal.enabled) changes.push(`fiscal ${next.fiscal.enabled ? "ON" : "OFF"}`);
     if (next.printers.kitchen !== before.printers.kitchen || next.printers.receipt !== before.printers.receipt) changes.push("impresoras");
     if (JSON.stringify(next.business) !== JSON.stringify(before.business)) changes.push("datos del local");
+    // A dónde llega el dinero es lo más delicado de los ajustes: una línea por cuenta
+    // (la auditoría recorta los textos largos).
+    const listed = (accounts) => accounts.map((a) => `${a.bank} ${a.phone}${a.document ? ` ${a.document}` : ""}`);
+    const [had, has] = [listed(before.mobileAccounts), listed(next.mobileAccounts)];
+    if (had.join() !== has.join()) changes.push("cuentas de pago móvil");
     audit(s, `ajustes.editar (${changes.join(", ") || "sin cambios"})`, actor, "settings");
+    for (const a of had.filter((x) => !has.includes(x))) audit(s, `pago_movil.quitar (${a})`, actor, "settings");
+    for (const a of has.filter((x) => !had.includes(x))) audit(s, `pago_movil.agregar (${a})`, actor, "settings");
   },
 
   "shift.close": (s, p, actor) => {
@@ -1631,7 +1645,7 @@ function publicView(s, viewer = null, guestId = null) {
   const tableId = viewer?.id ?? null;
   const { settings, counters, zReports, lastZAt, fiscalProfile, guestKeys, ...rest } = s;
   const mine = (row) => (row.guestId ?? null) === guestId;
-  let order = tableId ? s.orders[tableId] : null;
+  let order = tableId && s.orders[tableId] ? { ...s.orders[tableId], lastRound: undefined } : null;
   // Mesa individual: cada celular ve lo suyo y lo que nadie ha asignado aún.
   if (order && viewer.mode === "individual") {
     order = {

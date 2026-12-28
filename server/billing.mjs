@@ -1,6 +1,7 @@
 // Documentos de venta, impuestos y cortes de caja.
 // Montos en centavos de USD. Los precios del catálogo incluyen IVA.
 
+import { randomUUID } from "node:crypto";
 import { itemLabel } from "./shares.mjs";
 
 export const FOREIGN_CURRENCY_METHODS = new Set(["efectivo_divisas", "zelle", "usdt"]);
@@ -19,6 +20,8 @@ export const DEFAULT_SETTINGS = {
     series: "A",
   },
   printers: { kitchen: "", receipt: "", receiptCopies: 1 },
+  /** Cuentas del local que reciben Pago Móvil: { id, bank, phone, document }. */
+  mobileAccounts: [],
 };
 
 const clampInt = (v, min, max, fallback) => {
@@ -35,6 +38,48 @@ function printerTarget(v) {
   if (!value) return "";
   if (!PRINTER_RE.test(value)) throw new Error(`impresora inválida: ${value} (usa IP:puerto, ej. 192.168.1.50:9100)`);
   return value;
+}
+
+/** "+58 414 123 45 67" → "0414-1234567". */
+function mobilePhone(v) {
+  const digits = str(v, 30).replace(/\D/g, "").replace(/^(?:00)?58/, "").replace(/^0/, "");
+  if (!/^4\d{9}$/.test(digits)) throw new Error(`teléfono de pago móvil inválido: ${str(v, 30) || "vacío"} (ej. 0414-1234567)`);
+  return `0${digits.slice(0, 3)}-${digits.slice(3)}`;
+}
+
+function mobileAccounts(list) {
+  if (!Array.isArray(list)) throw new Error("cuentas de pago móvil inválidas");
+  if (list.length > 20) throw new Error("máximo 20 cuentas de pago móvil");
+  const ids = new Set();
+  const seen = new Set();
+  return list.map((raw) => {
+    const bank = str(raw?.bank, 40).replace(/[\p{C}<>]/gu, "");
+    if (!bank) throw new Error("falta el banco de una cuenta de pago móvil");
+    const phone = mobilePhone(raw.phone);
+    const document = str(raw.document, 15).toUpperCase().replace(/[\s.]/g, "");
+    if (document && !/^[VEJPG]-?\d{5,9}-?\d?$/.test(document)) throw new Error(`cédula o RIF inválido: ${document} (ej. V-12345678)`);
+    const key = `${bank.toLowerCase()}|${phone}`;
+    if (seen.has(key)) throw new Error(`cuenta repetida: ${bank} ${phone}`);
+    seen.add(key);
+    let id = String(raw.id ?? "");
+    if (!/^pm-[\w-]{1,40}$/.test(id) || ids.has(id)) id = `pm-${randomUUID().slice(0, 8)}`;
+    ids.add(id);
+    return { id, bank, phone, document };
+  });
+}
+
+/**
+ * Un Pago Móvil sin referencia ni cuenta no se puede buscar en el banco. Se
+ * guarda copia del nombre de la cuenta: editarla después no cambia lo cobrado.
+ */
+export function checkMobilePayment(payment, accountId, accounts = []) {
+  if (payment.method !== "pago_movil") return payment;
+  const reference = payment.reference.replace(/[\s-]/g, "");
+  if (!/^\d{4,20}$/.test(reference)) throw new Error("escribe la referencia del pago móvil (mínimo 4 números)");
+  if (accounts.length === 0) return { ...payment, reference };
+  const account = accounts.find((a) => a.id === accountId);
+  if (!account) throw new Error("elige a qué cuenta llegó el pago móvil");
+  return { ...payment, reference, account: { id: account.id, label: `${account.bank} ${account.phone}` } };
 }
 
 export function normalizeSettings(input = {}, current = DEFAULT_SETTINGS) {
@@ -66,6 +111,7 @@ export function normalizeSettings(input = {}, current = DEFAULT_SETTINGS) {
       receipt: p.receipt !== undefined ? printerTarget(p.receipt) : base.printers.receipt,
       receiptCopies: p.receiptCopies !== undefined ? clampInt(p.receiptCopies, 0, 3, 1) : base.printers.receiptCopies,
     },
+    mobileAccounts: input.mobileAccounts !== undefined ? mobileAccounts(input.mobileAccounts) : (base.mobileAccounts ?? []),
   };
   if (out.business.color && !COLOR_RE.test(out.business.color)) throw new Error("color inválido (ej. #10b981)");
   if (out.business.logoUrl && !LOGO_RE.test(out.business.logoUrl)) throw new Error("logo inválido: súbelo como imagen");
@@ -160,6 +206,8 @@ export function shiftReport(state, fromAt, toAt) {
   orders.sort((a, b) => a.closedAt - b.closedAt);
   const byMethod = {};
   for (const m of PAY_METHODS) byMethod[m] = { count: 0, usdMinor: 0, vesMinor: 0 };
+  /** Pago Móvil por cuenta: para cotejarlo con cada banco. */
+  const byAccount = {};
   const totals = { grossMinor: 0, igtfMinor: 0, ivaMinor: 0, baseMinor: 0, exentoMinor: 0, changeMinor: 0 };
   const voids = { count: 0, amountMinor: 0 };
   const rates = new Set();
@@ -184,6 +232,11 @@ export function shiftReport(state, fromAt, toAt) {
       const row = byMethod[p.method] ?? (byMethod[p.method] = { count: 0, usdMinor: 0, vesMinor: 0 });
       row.count += 1;
       row.usdMinor += p.amountMinor;
+      if (p.method === "pago_movil") {
+        const acc = (byAccount[p.account?.id ?? "none"] ??= { label: p.account?.label ?? "Sin cuenta indicada", count: 0, vesMinor: 0 });
+        acc.count += 1;
+        acc.vesMinor += p.originalMinor ?? 0;
+      }
       if (p.currency === "VES") {
         row.vesMinor += p.originalMinor ?? 0;
         if (p.fxRateMicro) rates.add(p.fxRateMicro);
@@ -209,6 +262,7 @@ export function shiftReport(state, fromAt, toAt) {
     paidMinor: paidUsd,
     averageMinor: tickets ? Math.round(totals.grossMinor / tickets) : 0,
     byMethod,
+    byAccount,
     voids,
     rates: [...rates].sort((a, b) => a - b),
     notas: range(numbers.nota_consumo),

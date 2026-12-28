@@ -242,6 +242,68 @@ try {
     assert.equal((await staff()).settings.business.color, "#b91c1c");
   });
 
+  await check("solo el pedido del cliente deja la marca que hace sonar el salón", async () => {
+    const p = await phone(T, "Sol");
+    await ok(cmd("item.add", { tableId: T, productId: "p-polar" }, waiter));
+    assert.equal((await order()).lastRound, undefined);
+    await ok(p.send("draft.add", { productId: "p-agua" }));
+    await ok(p.send("draft.add", { productId: "p-agua" }));
+    await ok(p.send("draft.confirm"));
+    const mark = (await order()).lastRound;
+    assert.deepEqual([mark.guest, mark.units], ["Sol", 2]);
+    await ok(cmd("order.split", { tableId: T, guestIds: [p.id], extra: 1 }, waiter));
+    await ok(cmd("order.unsplit", { tableId: T }, waiter));
+    await ok(cmd("item.add", { tableId: T, productId: "p-polar" }, waiter));
+    assert.deepEqual((await order()).lastRound, mark);
+  });
+
+  await check("cuentas de pago móvil: se validan, se ordenan y solo gerencia las cambia", async () => {
+    const save = (mobileAccounts, token = admin) => cmd("settings.update", { settings: { mobileAccounts } }, token);
+    const good = { bank: "Banesco", phone: "+58 414 123 45 67", document: "v-12345678" };
+    await fails(save([good], cash), /gerencia/);
+    await fails(save([{ ...good, bank: " " }]), /banco/);
+    await fails(save([{ ...good, phone: "0212-1234567" }]), /teléfono/);
+    await fails(save([{ ...good, document: "abc" }]), /cédula o RIF/);
+    await fails(save([good, good]), /repetida/);
+    await ok(save([good, { bank: "Mercantil", phone: "04241112233", document: "J-12345678-9" }]));
+    const list = (await staff()).settings.mobileAccounts;
+    assert.deepEqual(list.map((a) => [a.bank, a.phone, a.document]), [["Banesco", "0414-1234567", "V-12345678"], ["Mercantil", "0424-1112233", "J-12345678-9"]]);
+    assert.notEqual(list[0].id, list[1].id);
+    await ok(cmd("settings.update", { settings: { business: { name: "Bar Y" } } }, admin));
+    assert.equal((await staff()).settings.mobileAccounts.length, 2, "otro ajuste no las borra");
+    assert.equal(JSON.stringify(await call("GET", "/api/state")).includes("1234567"), false, "el público no las ve");
+  });
+
+  await check("el pago móvil exige referencia y cuenta, y el corte lo separa por cuenta", async () => {
+    await ok(cmd("rate.set", { bsPerUsd: 100 }, admin));
+    const [banesco, mercantil] = (await staff()).settings.mobileAccounts;
+    const pm = (usdMinor, extra) => ({ method: "pago_movil", amountMinor: usdMinor, currency: "VES", originalMinor: usdMinor * 100, fxRateMicro: 1_000_000, ...extra });
+    const total = due(await order());
+    const charge = (...payments) => cmd("order.pay", { tableId: T, payments }, cash);
+    await fails(charge(pm(total, { accountId: banesco.id })), /referencia/);
+    await fails(charge(pm(total, { accountId: banesco.id, reference: "—" })), /referencia/);
+    await fails(charge(pm(total, { accountId: banesco.id, reference: "12a4" })), /referencia/);
+    await fails(charge(pm(total, { reference: "004512" })), /cuenta/);
+    await fails(charge(pm(total, { reference: "004512", accountId: "pm-otra" })), /cuenta/);
+    await fails(charge({ method: "pago_movil", amountMinor: total }), /referencia/);
+    await ok(charge(pm(100, { reference: "0045 12", accountId: banesco.id }), pm(total - 100, { reference: "778899", accountId: mercantil.id })));
+    // Borrar la cuenta no cambia lo cobrado.
+    await ok(cmd("settings.update", { settings: { mobileAccounts: [mercantil] } }, admin));
+    const { payments } = (await staff()).orders[T];
+    assert.deepEqual(payments[0].account, { id: banesco.id, label: "Banesco 0414-1234567" });
+    assert.equal(payments[0].reference, "004512");
+    const log = (await staff()).audit.map((a) => a.action);
+    for (const re of [/pago_movil\.recibir .*004512 · Banesco 0414-1234567/, /pago_movil\.recibir .*778899 · Mercantil/, /pago_movil\.quitar \(Banesco 0414-1234567 V-12345678\)/, /pago_movil\.agregar \(Mercantil/]) {
+      assert.ok(log.some((x) => re.test(x)), String(re));
+    }
+    const { byAccount, byMethod } = (await call("GET", "/api/shift/x", null, cash)).report;
+    assert.equal(byAccount[banesco.id].vesMinor, 10_000);
+    assert.equal(byAccount[mercantil.id].vesMinor, (total - 100) * 100);
+    const sum = Object.values(byAccount).reduce((a, x) => a + x.vesMinor, 0);
+    assert.equal(sum, byMethod.pago_movil.vesMinor);
+    await ok(cmd("table.activate", { tableId: T, mode: "grupal" }, waiter));
+  });
+
   await check("la comanda impresa lleva la nota", async () => {
     await ok(cmd("settings.update", { settings: { printers: { kitchen: "127.0.0.1:8134" } } }, admin));
     await ok(cmd("item.add", { tableId: T, productId: "p-arepa", note: "sin queso" }, waiter));

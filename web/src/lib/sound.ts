@@ -13,11 +13,14 @@ import { useSyncExternalStore } from "react";
 
 const KEY = "barralan-sound";
 
+type Chime = "alert" | "urgent" | "order" | "ok";
+
 let enabled = readEnabled();
 let ctx: AudioContext | null = null;
 let out: AudioNode | null = null;
 /** Hay un aviso que no pudo sonar (hora en que llegó). */
 let missedAt = 0;
+let missedKind: Chime = "alert";
 let runningSince = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
@@ -101,7 +104,7 @@ function playMissed(): void {
   if (!missedAt || !ctx || !isRunning(ctx)) return;
   const recent = Date.now() - missedAt < 5 * 60_000;
   missedAt = 0;
-  if (recent) playChime("alert");
+  if (recent) playChime(missedKind);
 }
 
 // Timbre de campana: la nota más dos armónicos. Los parlantes pequeños de un
@@ -124,14 +127,16 @@ function bell(ac: AudioContext, freq: number, at: number, duration: number, peak
 
 /**
  * `alert` = una mesa llama. `urgent` = nadie la atendió a tiempo (más largo e
- * insistente). `ok` = confirmación corta al probar el sonido.
+ * insistente). `order` = entró un pedido (dos campanadas graves, distinto del llamado). `ok` = confirmación corta al probar el sonido.
  */
-export function playChime(kind: "alert" | "urgent" | "ok" = "alert"): void {
+export function playChime(kind: Chime = "alert"): void {
   if (!enabled) return;
   if (kind !== "ok") vibrate(kind === "urgent" ? [300, 120, 300, 120, 300] : [250, 120, 250]);
   const ac = audio();
   if (!ac) return;
   if (!isRunning(ac)) {
+    // Un llamado pesa más que un pedido: no se cambia por él.
+    if (!missedAt || kind !== "order") missedKind = kind;
     missedAt = Date.now();
     void unlockAudio();
     notify();
@@ -141,6 +146,11 @@ export function playChime(kind: "alert" | "urgent" | "ok" = "alert"): void {
   if (kind === "ok") {
     bell(ac, 988, t0, 0.18, 0.6);
     bell(ac, 1319, t0 + 0.14, 0.35, 0.6);
+    return;
+  }
+  if (kind === "order") {
+    bell(ac, 784, t0, 0.45, 0.9);
+    bell(ac, 523, t0 + 0.3, 0.7, 0.9);
     return;
   }
   const rounds = kind === "urgent" ? 5 : 3;

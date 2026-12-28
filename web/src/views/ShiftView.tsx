@@ -193,6 +193,7 @@ export default function ShiftView() {
                         <div>
                           <p className="text-sm font-medium">{PAY_METHOD_LABEL[m as PayMethod] ?? m}</p>
                           <p className="text-[11px] text-muted-foreground">{report.byMethod[m].count} pago(s)</p>
+                          {m === "pago_movil" && <AccountLines report={report} />}
                         </div>
                         <p className="num text-right text-sm text-muted-foreground">{money(expected, currency)}</p>
                         <Input
@@ -259,13 +260,29 @@ export default function ShiftView() {
   );
 }
 
+/** Cuánto entró por Pago Móvil en cada cuenta del local. */
+function AccountLines({ report }: { report: ShiftReport }) {
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+      {Object.entries(report.byAccount ?? {}).map(([id, a]) => (
+        <li key={id}>
+          {a.label} ({a.count}): <span className="num text-foreground">{money(a.vesMinor, "VES")}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ArqueoTable({ z }: { z: ZReport }) {
   if (!z.arqueo.lines.length) return null;
   return (
     <div className="mt-4 divide-y rounded-xl border text-sm">
       {z.arqueo.lines.map((l) => (
         <div key={l.method} className="grid grid-cols-4 gap-2 px-3 py-2">
-          <span>{PAY_METHOD_LABEL[l.method as PayMethod] ?? l.method}</span>
+          <span>
+            {PAY_METHOD_LABEL[l.method as PayMethod] ?? l.method}
+            {l.method === "pago_movil" && <AccountLines report={z} />}
+          </span>
           <span className="num text-right text-muted-foreground">{money(l.expectedMinor, l.currency)}</span>
           <span className="num text-right">{l.countedMinor === null ? "sin contar" : money(l.countedMinor, l.currency)}</span>
           <span
