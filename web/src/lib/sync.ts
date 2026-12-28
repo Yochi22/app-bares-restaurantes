@@ -18,6 +18,8 @@ const STAFF_ROLES: Role[] = ["admin", "manager", "cashier", "waiter"];
 
 interface Snapshot {
   version: number;
+  /** Huella de la carta y los cortes. Si llega sin `products`, es la que ya tenemos. */
+  catalogRev?: string;
   mesas: Mesa[];
   orders: Record<string, Order>;
   drafts: Record<string, CartItem[]>;
@@ -71,6 +73,7 @@ let server: ServerInfo | null = null;
 let source: EventSource | null = null;
 let online = false;
 let lastVersion = 0;
+let catalogRev = "";
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<Listener>();
 let lastError: string | null = null;
@@ -181,17 +184,17 @@ function applySnapshot(snap: Partial<Snapshot>): void {
   const version = typeof snap.version === "number" ? snap.version : lastVersion;
   if (version < lastVersion) return; // respuesta vieja: no pisa lo nuevo
   lastVersion = version;
+  const sameCatalog = Boolean(snap.catalogRev) && !snap.products;
+  if (!sameCatalog) catalogRev = snap.catalogRev ?? "";
   useStore.setState({
     mesas: snap.mesas,
     orders: snap.orders ?? {},
     drafts: snap.drafts ?? {},
     alerts: snap.alerts ?? [],
     audit: snap.audit ?? [],
-    products: snap.products ?? [],
-    categories: snap.categories ?? [],
+    ...(sameCatalog ? {} : { products: snap.products ?? [], categories: snap.categories ?? [], zReports: snap.zReports ?? [] }),
     rate: snap.rate ?? null,
     settings: snap.settings ?? null,
-    zReports: snap.zReports ?? [],
     printStatus: snap.printStatus ?? null,
     fiscal: snap.fiscalStatus ?? null,
     viewerTable: typeof snap.viewerTable === "string" ? snap.viewerTable : null,
@@ -242,7 +245,7 @@ async function connect(): Promise<void> {
       return;
     }
   }
-  const stream = new EventSource(url);
+  const stream = new EventSource(`${url}${url.includes("?") ? "&" : "?"}rev=${catalogRev}`);
   source = stream;
   stream.addEventListener("open", () => {
     void flushQueue();
@@ -280,6 +283,7 @@ async function postCommand(
       type,
       payload: payload.token ? { ...payload, guest: guestKey(String(payload.tableId)) || undefined } : payload,
       eventId,
+      rev: catalogRev,
     }),
   });
   const json = (await res.json()) as { ok: boolean; error?: string; state?: Snapshot };

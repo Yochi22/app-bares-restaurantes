@@ -87,6 +87,21 @@ jobs:
           }
           if (-not $ok) { Get-Content "$env:APPDATA\ve.barralan.pos\servidor.log" -ErrorAction SilentlyContinue; exit 1 }
           "needsSetup: $($r.needsSetup)"
+      - name: Si el servidor se cae, vuelve solo
+        shell: pwsh
+        run: |
+          function Up { for ($i = 0; $i -lt 40; $i++) { try { if ((Invoke-RestMethod http://127.0.0.1:8080/api/health -TimeoutSec 2).ok) { return $true } } catch {}; Start-Sleep 1 }; return $false }
+          foreach ($n in 1..2) {
+            $old = Get-Process node | Where-Object { $_.Path -like "$env:ProgramFiles\BarraLAN\*" }
+            if (-not $old) { "no se encontró el servidor"; exit 1 }
+            $old | Stop-Process -Force
+            Start-Sleep 1
+            if (-not (Up)) { "no volvió"; Get-Content "$env:APPDATA\ve.barralan.pos\servidor.log"; exit 1 }
+            $new = Get-Process node | Where-Object { $_.Path -like "$env:ProgramFiles\BarraLAN\*" }
+            if ($new.Id -eq $old.Id) { "es el mismo proceso"; exit 1 }
+            "volvió ($($old.Id) -> $($new.Id))"
+          }
+          if (-not (Select-String -Path "$env:APPDATA\ve.barralan.pos\servidor.log" -Pattern "se levanta de nuevo" -Quiet)) { "falta en el registro"; exit 1 }
       - name: Desinstalar no deja nada corriendo
         shell: pwsh
         run: |

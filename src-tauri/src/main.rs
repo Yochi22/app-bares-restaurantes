@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ struct Server {
     child: Mutex<Option<Child>>,
     port: u16,
     token: String,
+    quitting: AtomicBool,
 }
 
 fn control_token() -> String {
@@ -130,7 +132,16 @@ fn start_server(app: &AppHandle, cfg: &Config, data: &Path, token: &str) -> Resu
     if !entry.exists() {
         return Err(format!("no se encontró {}", entry.display()));
     }
-    let log = File::create(data.join("servidor.log")).map_err(|e| e.to_string())?;
+    // Se añade al final: si el servidor se cayó, lo que pasó queda escrito.
+    let log_path = data.join("servidor.log");
+    if fs::metadata(&log_path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
+        let _ = fs::rename(&log_path, data.join("servidor.anterior.log"));
+    }
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| e.to_string())?;
     let log_err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(node_binary());
     cmd.arg(&entry)
@@ -167,8 +178,53 @@ fn start_server(app: &AppHandle, cfg: &Config, data: &Path, token: &str) -> Resu
     cmd.spawn().map(Some).map_err(|e| format!("no se pudo arrancar Node: {e}"))
 }
 
+// Si el servidor se cae, se levanta solo. Si vuelve a caer enseguida se espera
+// cada vez un poco más (hasta 30 s) para no castigar la PC.
+fn watch_server(app: AppHandle, cfg: Config, data: PathBuf) {
+    let mut wait = 1u64;
+    let mut started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let state = app.state::<Server>();
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let code = {
+            let mut child = state.child.lock().unwrap();
+            match child.as_mut().map(|c| c.try_wait()) {
+                Some(Ok(Some(status))) => {
+                    *child = None;
+                    status.to_string()
+                }
+                Some(_) => continue,
+                // No es nuestro (ya estaba andando) o no arrancó: solo se actúa si no hay nadie.
+                None if port_open(cfg.port) => continue,
+                None => "sin proceso".into(),
+            }
+        };
+        if started.elapsed() > Duration::from_secs(60) {
+            wait = 1;
+        }
+        std::thread::sleep(Duration::from_secs(wait));
+        wait = (wait * 2).min(30);
+        // `quitting` se mira con el candado puesto: al apagar no se revive.
+        let mut child = state.child.lock().unwrap();
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(data.join("servidor.log")) {
+            let _ = writeln!(log, "── el servidor se detuvo ({code}): se levanta de nuevo ──");
+        }
+        started = Instant::now();
+        if let Ok(new) = start_server(&app, &cfg, &data, &state.token) {
+            *child = new;
+        }
+    }
+}
+
 fn stop_server(app: &AppHandle) {
     let Some(state) = app.try_state::<Server>() else { return };
+    state.quitting.store(true, Ordering::SeqCst);
     let Some(mut child) = state.child.lock().unwrap().take() else { return };
     if request_shutdown(state.port, &state.token) {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -224,24 +280,32 @@ fn main() {
                     None
                 }
             };
-            app.manage(Server { child: Mutex::new(child), port: cfg.port, token });
+            app.manage(Server { child: Mutex::new(child), port: cfg.port, token, quitting: AtomicBool::new(false) });
 
             let port = cfg.port;
+            {
+                let (app, data) = (handle.clone(), data.clone());
+                std::thread::spawn(move || watch_server(app, cfg, data));
+            }
             let w = window.clone();
             std::thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(40);
-                while Instant::now() < deadline {
+                let mut warned = false;
+                loop {
                     if port_open(port) {
                         if let Ok(url) = format!("http://127.0.0.1:{port}/caja").parse() {
                             let _ = w.navigate(url);
                         }
                         return;
                     }
+                    if !warned && Instant::now() > deadline {
+                        warned = true;
+                        let _ = w.eval(
+                            "document.getElementById('err').style.display='block';document.getElementById('err').textContent='El servidor no responde. Seguimos intentando; el detalle está en servidor.log, en la carpeta de datos.';",
+                        );
+                    }
                     std::thread::sleep(Duration::from_millis(200));
                 }
-                let _ = w.eval(
-                    "document.getElementById('err').style.display='block';document.getElementById('err').textContent='El servidor no respondió. Revisa servidor.log en la carpeta de datos.';",
-                );
             });
 
             let open = MenuItem::with_id(app, "open", "Abrir caja", true, None::<&str>)?;

@@ -91,7 +91,7 @@ export default function ShiftView() {
 
   useEffect(() => {
     void load();
-  }, [zReports.length]);
+  }, [zReports[0]?.number]);
 
   if (!hasServer()) {
     return (

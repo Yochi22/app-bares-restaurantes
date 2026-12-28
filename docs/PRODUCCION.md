@@ -105,6 +105,13 @@ por minuto por IP) y dejar el WAF administrado activo.
   restaurar: anótala en papel y guárdala fuera de la caja.
 - *Respaldar ahora* y la lista de respaldos están en Gerencia → Ajustes.
 
+### Si los datos se dañan (corte de luz, disco)
+
+BarraLAN no arranca vacío ni escribe encima: en la PC de caja aparece una pantalla que explica qué pasó
+y deja restaurar un respaldo con un botón. Desde otros equipos solo se ve un aviso de mantenimiento.
+Se pierde lo hecho después de ese respaldo; si después se emitieron facturas fiscales, revisa la
+numeración antes de seguir. Lo dañado queda en la carpeta `datos-dañados-…`, junto a la base.
+
 ### Restaurar (la PC se murió)
 
 En la PC nueva instala BarraLAN y apágalo desde el icono (o `sudo systemctl stop barralan`).

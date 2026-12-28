@@ -17,12 +17,14 @@
 //        --prod (endurecido: CSP, HSTS, CORS cerrado, sin demo, límites por IP)
 //        --origin https://dominio | --trust-proxy | --staff-ttl MS
 import { createServer } from "node:http";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
+import { damageOf, isCorrupt, rescue } from "./rescue.mjs";
 import { DEFAULT_SETTINGS, VES_METHODS, arqueo, buildDocument, checkMobilePayment, grossOf, igtfFor, normalizeSettings, shiftReport } from "./billing.mjs";
 import { comandaTicket, receiptTicket, sendToPrinter, shiftTicket, testTicket } from "./escpos.mjs";
 import { issueFiscal, validateProfile } from "./fiscal.mjs";
@@ -59,13 +61,38 @@ const TRUST_PROXY = PROD || flag("trust-proxy");
 // Dominio público permitido por CORS (por defecto, solo el mismo origen).
 const PUBLIC_ORIGIN = String(opt("origin", process.env.BARRALAN_ORIGIN ?? "")).replace(/\/+$/, "");
 const DB_PATH = resolve(ROOT, opt("db", process.env.BARRALAN_DB ?? "data/barralan.sqlite"));
+const BACKUP_DIR = resolve(ROOT, opt("backup-dir", process.env.BARRALAN_BACKUP_DIR ?? join(dirname(DB_PATH), "backups")));
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 // La bitácora completa vive en audit_log; el estado solo lleva lo reciente
 // porque viaja a cada pantalla del personal en cada cambio.
 const AUDIT_LIMIT = 100;
 
 // ─── Base de datos ──────────────────────────────────────────────────────────
 mkdirSync(dirname(DB_PATH), { recursive: true });
-const db = new DatabaseSync(DB_PATH);
+const PARENT = Number(process.env.BARRALAN_PARENT_PID ?? 0);
+
+/** Abre la base solo si está sana. Si está dañada espera en modo rescate, sin tocarla. */
+async function openDatabase() {
+  for (;;) {
+    let damage = null;
+    let handle = null;
+    try {
+      handle = new DatabaseSync(DB_PATH);
+      damage = RESET ? null : damageOf(handle);
+      if (!damage) return handle;
+    } catch (err) {
+      if (!isCorrupt(err)) throw err; // disco lleno, permisos, bloqueada: no es daño
+      damage = err.message;
+    }
+    try {
+      handle?.close();
+    } catch {
+      /* noop */
+    }
+    await rescue({ reason: damage, dbPath: DB_PATH, backupDir: BACKUP_DIR, port: PORT, host: HOST, isLocal: isLocalConsole, parentPid: PARENT });
+  }
+}
+const db = await openDatabase();
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = FULL;
@@ -240,12 +267,7 @@ function seedDemo(s) {
 function loadState() {
   const row = db.prepare("SELECT json FROM app_state WHERE id = 1").get();
   if (!row) return null;
-  try {
-    return JSON.parse(row.json);
-  } catch (err) {
-    console.error("Estado corrupto en base de datos:", err.message);
-    return null;
-  }
+  return JSON.parse(row.json); // openDatabase ya comprobó que se puede leer
 }
 
 // Cuentas cobradas: en el estado en vivo solo quedan las últimas (la caja las
@@ -307,6 +329,8 @@ state.settings = normalizeSettings({}, { ...DEFAULT_SETTINGS, ...(state.settings
 state.counters ??= { nota: 0, factura: 0, z: 0 };
 state.lastZAt ??= 0;
 state.zReports ??= [];
+// En vivo solo van los últimos cortes; todos quedan en z_reports.
+const LIVE_Z = 30;
 state.guestKeys ??= {};
 
 // ─── Utilidades de estado ───────────────────────────────────────────────────
@@ -513,6 +537,13 @@ async function runFiscal() {
   }
 }
 setInterval(() => void runFiscal(), 20_000).unref();
+
+// Locales con más cortes que LIVE_Z en el estado: se aseguran en su tabla antes de recortar.
+if (state.zReports.length > LIVE_Z) {
+  const keep = db.prepare("INSERT OR IGNORE INTO z_reports (number, at, json) VALUES (?, ?, ?)");
+  for (const z of state.zReports) keep.run(z.number, z.toAt, JSON.stringify(z));
+  state.zReports = state.zReports.slice(0, LIVE_Z);
+}
 
 function flushZ() {
   const insert = db.prepare("INSERT INTO z_reports (number, at, json) VALUES (?, ?, ?)");
@@ -1330,7 +1361,7 @@ const handlers = {
       note: String(p.note ?? "").slice(0, 200),
     };
     s.lastZAt = toAt;
-    s.zReports = [z, ...s.zReports].slice(0, 400);
+    s.zReports = [z, ...s.zReports].slice(0, LIVE_Z);
     pendingZ.push(z);
     queuePrint("receipt", shiftTicket(z, s.settings.business));
     audit(s, `caja.corte_z (N° ${z.number} · $${(z.totalMinor / 100).toFixed(2)} · ${z.arqueo.squared ? "cuadrada" : "con diferencia"})`, actor, "shift");
@@ -1811,34 +1842,57 @@ function broadcast() {
   }, BROADCAST_EVERY);
 }
 
+/**
+ * La carta y los cortes Z casi nunca cambian y son lo que más pesa. Se mandan
+ * aparte, con una huella (`catalogRev`): quien ya la tiene recibe solo lo vivo.
+ * Una pantalla vieja que no manda `rev` sigue recibiendo todo.
+ */
+function pack(view) {
+  const { version, products, categories, zReports, ...live } = view;
+  const heavy = JSON.stringify({ products, categories, zReports });
+  const rev = createHash("sha256").update(heavy).digest("hex").slice(0, 16);
+  const liveJson = JSON.stringify(live);
+  const slim = `{"version":${version},"catalogRev":"${rev}",${liveJson.slice(1)}`;
+  return { rev, liveJson, slim, full: `${slim.slice(0, -1)},${heavy.slice(1)}` };
+}
+
+/** Lo que ve una conexión ahora mismo. `cache` evita armarlo de nuevo por pantalla. */
+function packFor(meta, cache) {
+  const get = (key, make) => {
+    if (!cache.has(key)) cache.set(key, pack(make()));
+    return cache.get(key);
+  };
+  if (meta.staff) return get("staff", () => staffView(state));
+  // El token se revisa en cada envío: un celular de la visita anterior que
+  // siga conectado no puede ver la cuenta de quienes se sentaron después.
+  const mesa = meta.tableId ? findMesa(state, meta.tableId) : null;
+  if (!mesa || mesa.status !== "open" || mesa.clientToken !== meta.token) return get("public", () => publicView(state));
+  const guestId = guestIdOf(state, mesa.id, meta.guest);
+  return get(`${mesa.id}|${guestId ?? ""}`, () => publicView(state, mesa, guestId));
+}
+
+function pushTo(res, meta, cache = new Map()) {
+  // Un teléfono sin señal deja de leer: no se le acumulan envíos en memoria,
+  // recibe el último estado cuando vuelva ("drain").
+  if (res.writableNeedDrain) {
+    meta.stale = true;
+    return;
+  }
+  const out = packFor(meta, cache);
+  const same = out.rev === meta.rev;
+  // Lo que pasa en otra mesa no cambia nada en este teléfono: no se manda.
+  if (!meta.staff && same && out.liveJson === meta.last) return;
+  meta.last = meta.staff ? null : out.liveJson;
+  const json = meta.slim && same ? out.slim : out.full;
+  meta.rev = out.rev;
+  res.write(`event: state\ndata: ${json}\n\n`);
+}
+
 function broadcastNow() {
-  const staffJson = JSON.stringify(staffView(state));
-  const publicJson = JSON.stringify(publicView(state));
-  const byTable = new Map(); // mesa → JSON ya serializado (se calcula una vez)
+  const cache = new Map(); // vista → JSON ya serializado (se calcula una vez)
   for (const [res, meta] of clients) {
-    if (res.writableEnded) {
-      clients.delete(res);
-      continue;
-    }
-    let json = staffJson;
-    if (!meta.staff) {
-      if (!meta.tableId) {
-        json = publicJson;
-      } else {
-        // El token se revisa en cada envío: un celular de la visita anterior que
-        // siga conectado no puede ver la cuenta de quienes se sentaron después.
-        const mesa = findMesa(state, meta.tableId);
-        if (!mesa || mesa.status !== "open" || mesa.clientToken !== meta.token) {
-          json = publicJson;
-        } else {
-          const guestId = guestIdOf(state, mesa.id, meta.guest);
-          const key = `${mesa.id}|${guestId ?? ""}`;
-          if (!byTable.has(key)) byTable.set(key, JSON.stringify(publicView(state, mesa, guestId)));
-          json = byTable.get(key);
-        }
-      }
-    }
-    res.write(`event: state\ndata: ${json}\n\n`);
+    if (res.writableEnded) clients.delete(res);
+    else pushTo(res, meta, cache);
   }
 }
 
@@ -1853,7 +1907,7 @@ setInterval(() => {
       res.end();
       continue;
     }
-    res.write(": ping\n\n");
+    if (!res.writableNeedDrain) res.write(": ping\n\n");
   }
 }, 20_000).unref();
 
@@ -1926,7 +1980,6 @@ function cors(req, res) {
 }
 
 /** IP real del cliente. La cabecera del proxy solo vale si quien conecta es el propio equipo. */
-const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 function clientIp(req) {
   const peer = req.socket.remoteAddress ?? "?";
   if (TRUST_PROXY && LOOPBACK.has(peer)) {
@@ -1952,6 +2005,11 @@ function isLocalConsole(req) {
 function sendJson(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
+}
+
+function sendPacked(res, view) {
+  res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(pack(view).full);
 }
 
 function readJson(req, limit = 64_000) {
@@ -2041,24 +2099,43 @@ function limiter(max, windowMs) {
 
 const joinAllowed = limiter(15, 120_000); // PIN de mesa por IP+mesa
 const loginAllowed = limiter(10, 300_000); // login de personal por IP
-const cmdAllowed = limiter(240, 60_000); // comandos por IP (un local entero puede compartir IP)
+// Un Wi-Fi de invitados completo sale por una sola IP: quien se identifica (personal
+// o mesa con su token) tiene su propio cupo, y por IP solo se cuenta a los demás.
+const cmdAllowed = limiter(240, 60_000); // comandos sin identificar, por IP
+const staffCmdAllowed = limiter(300, 60_000); // por sesión de personal
+const ipAllowed = limiter(3000, 60_000); // tope de seguridad por IP, para todos
 const tableCmdAllowed = limiter(120, 60_000); // comandos de cliente por mesa (varios celulares)
 // Fallos de PIN por mesa, de cualquier IP: a los 20 el PIN se cambia solo.
 const tablePinFails = limiter(20, 600_000);
 
 setInterval(() => {
-  for (const fn of [joinAllowed, loginAllowed, cmdAllowed, tableCmdAllowed, tablePinFails]) fn.sweep();
+  for (const fn of [joinAllowed, loginAllowed, cmdAllowed, staffCmdAllowed, ipAllowed, tableCmdAllowed, tablePinFails]) fn.sweep();
   for (const [ticket, entry] of sseTickets) if (entry.exp < now()) sseTickets.delete(ticket);
 }, 120_000).unref();
 
-// Conexiones de push: tope global y por IP (un bar con Wi-Fi de invitados sale por una IP).
+// Conexiones de push. El personal y las mesas con token tienen cupo propio; los
+// que solo miran la carta se limitan por IP y nunca llenan el total.
 const SSE_MAX = 1000;
-const SSE_MAX_PER_IP = 60;
+const SSE_MAX_ANON = 600;
+const SSE_MAX_ANON_PER_IP = 150;
+const SSE_MAX_PER_TABLE = 60;
+const SSE_MAX_PER_STAFF = 20;
 
-function sseCountFor(ip) {
-  let n = 0;
-  for (const meta of clients.values()) if (meta.ip === ip) n++;
-  return n;
+function sseAllowed(ip, staff, viewer) {
+  let anon = 0;
+  let same = 0;
+  for (const m of clients.values()) {
+    if (staff) same += m.staff && m.staffName === staff.name ? 1 : 0;
+    else if (viewer) same += m.tableId === viewer.id ? 1 : 0;
+    else if (!m.staff && !m.tableId) {
+      anon++;
+      if (m.ip === ip) same++;
+    }
+  }
+  if (staff) return same < SSE_MAX_PER_STAFF;
+  if (clients.size >= SSE_MAX) return false;
+  if (viewer) return same < SSE_MAX_PER_TABLE;
+  return anon < SSE_MAX_ANON && same < SSE_MAX_ANON_PER_IP;
 }
 
 // ─── Rutas de la API ────────────────────────────────────────────────────────
@@ -2082,9 +2159,9 @@ async function handleApi(req, res, url) {
   }
 
   if (path === "/api/state") {
-    if (staff) return sendJson(res, 200, staffView(state));
+    if (staff) return sendPacked(res, staffView(state));
     if (staleStaff(req)) return sendJson(res, 401, { ok: false, error: "sesión de personal inválida" });
-    return sendJson(res, 200, viewFor(url));
+    return sendPacked(res, viewFor(url));
   }
 
   if (path === "/api/staff/login" && req.method === "POST") {
@@ -2168,13 +2245,18 @@ async function handleApi(req, res, url) {
   }
 
   if (path === "/api/cmd" && req.method === "POST") {
-    if (!cmdAllowed(ip)) return sendJson(res, 429, { ok: false, error: "demasiadas peticiones, espera un momento" });
+    const busy = () => sendJson(res, 429, { ok: false, error: "demasiadas peticiones, espera un momento" });
+    if (!ipAllowed(ip)) return busy();
+    if (staff && !staffCmdAllowed(`${req.headers["x-staff-token"]}|${ip}`)) return busy();
     // Los comandos con foto de producto pueden pesar; el resto es diminuto.
     const body = await readJson(req, staff ? 1_000_000 : 16_000);
     const type = String(body.type ?? "").slice(0, 40);
     const payload = body.payload && typeof body.payload === "object" ? body.payload : {};
-    if (!staff && !tableCmdAllowed(findMesa(state, String(payload.tableId ?? ""))?.id ?? ip)) {
-      return sendJson(res, 429, { ok: false, error: "demasiadas peticiones desde esta mesa" });
+    if (!staff) {
+      // Solo gasta el cupo de una mesa quien tiene su token: desde fuera no se la puede bloquear.
+      const mesa = findMesa(state, String(payload.tableId ?? ""));
+      const seated = mesa?.status === "open" && mesa.clientToken && payload.token === mesa.clientToken;
+      if (seated ? !tableCmdAllowed(mesa.id) : !cmdAllowed(ip)) return busy();
     }
     // El autor lo pone el servidor: el personal por su sesión, el cliente por su mesa.
     const actor = staff?.name ?? `cliente:${String(payload.tableId ?? "?").slice(0, 12)}`;
@@ -2184,11 +2266,9 @@ async function handleApi(req, res, url) {
       const status = result.code === "staff_required" ? 401 : result.code === "forbidden" ? 403 : 200;
       return sendJson(res, status, result);
     }
-    return sendJson(res, 200, {
-      ok: true,
-      version: state.version,
-      state: staff ? staffView(state) : viewFor(url),
-    });
+    const out = pack(staff ? staffView(state) : viewFor(url));
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    return res.end(`{"ok":true,"version":${state.version},"state":${body.rev === out.rev ? out.slim : out.full}}`);
   }
 
   if (path === "/api/demo/reset" && req.method === "POST") {
@@ -2312,10 +2392,8 @@ async function handleApi(req, res, url) {
     const ticket = url.searchParams.get("ticket");
     const streamStaff = useTicket(ticket);
     if (ticket && !streamStaff) return sendJson(res, 401, { ok: false, error: "ticket inválido o vencido" });
-    if (clients.size >= SSE_MAX || sseCountFor(ip) >= SSE_MAX_PER_IP) {
-      return sendJson(res, 503, { ok: false, error: "demasiadas conexiones" });
-    }
     const viewer = streamStaff ? null : mesaOf(url);
+    if (!sseAllowed(ip, streamStaff, viewer)) return sendJson(res, 503, { ok: false, error: "demasiadas conexiones" });
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store",
@@ -2323,7 +2401,7 @@ async function handleApi(req, res, url) {
       "x-accel-buffering": "no",
     });
     res.write("retry: 2000\n\n");
-    clients.set(res, {
+    const meta = {
       staff: Boolean(streamStaff),
       staffName: streamStaff?.name ?? null,
       tableId: viewer?.id ?? null,
@@ -2331,8 +2409,18 @@ async function handleApi(req, res, url) {
       guest: guestKeyParts(url.searchParams.get("g")),
       at: streamStaff?.at ?? 0,
       ip,
+      slim: url.searchParams.has("rev"),
+      rev: url.searchParams.get("rev"),
+      last: null,
+      stale: false,
+    };
+    clients.set(res, meta);
+    res.on("drain", () => {
+      if (!meta.stale) return;
+      meta.stale = false;
+      pushTo(res, meta);
     });
-    res.write(`event: state\ndata: ${JSON.stringify(streamStaff ? staffView(state) : viewFor(url))}\n\n`);
+    pushTo(res, meta);
     res.on("close", () => clients.delete(res));
     return;
   }
@@ -2348,13 +2436,7 @@ function rotatePinAfterAttack(tableId) {
   mesa.joinCode = newJoinCode();
   pendingAudit = [];
   audit(next, `mesa.pin_bloqueado (${mesa.label}: demasiados PIN errados)`, "sistema", "table");
-  next.version = (state.version ?? 1) + 1;
-  db.exec("BEGIN");
-  persist(next);
-  flushAudit();
-  db.exec("COMMIT");
-  state = next;
-  broadcast();
+  commitSide(next);
 }
 
 /** Altas, bajas, cambio de rol y de PIN del personal. */
@@ -2400,12 +2482,32 @@ function manageStaff(actor, body) {
   return {};
 }
 
+/** Tareas de fondo: si una falla se anota y se reintenta en la próxima vuelta. */
+function safely(what, fn) {
+  try {
+    fn();
+  } catch (err) {
+    console.error(`${new Date().toISOString()} ${what} falló: ${err.message}`);
+  }
+}
+
 function commitSide(next) {
   next.version = (state.version ?? 1) + 1;
+  // Sin ROLLBACK, un fallo (disco lleno) dejaba la transacción abierta y ya no
+  // se podía guardar nada más.
+  const auditBefore = lastAudit;
   db.exec("BEGIN");
-  persist(next);
-  flushAudit();
-  db.exec("COMMIT");
+  try {
+    flushImages();
+    persist(next);
+    flushAudit();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    lastAudit = auditBefore;
+    pendingAudit = [];
+    throw err;
+  }
   state = next;
   broadcast();
 }
@@ -2420,10 +2522,9 @@ setInterval(() => {
   if (!state.alerts.some(late)) return;
   const next = structuredClone(state);
   next.alerts = next.alerts.map((a) => (late(a) ? { ...a, escalatedAt: now() } : a));
-  next.version = (state.version ?? 1) + 1;
-  persist(next);
-  state = next;
-  broadcast();
+  pendingAudit = [];
+  pendingImages = new Map();
+  safely("aviso sin atender", () => commitSide(next));
 }, Math.min(5_000, ESCALATE_MS / 2)).unref();
 
 /** Fotos de producto (guardadas por su hash: nunca cambian, caché para siempre). */
@@ -2443,6 +2544,19 @@ function serveImage(req, res, url) {
 }
 
 // ─── Archivos estáticos (web/dist) ──────────────────────────────────────────
+// Son pocos archivos: se leen y comprimen una vez y se sirven de memoria.
+const staticCache = new Map();
+const TEXT_EXT = new Set([".html", ".js", ".mjs", ".css", ".json", ".webmanifest", ".svg"]);
+function staticFile(target, ext) {
+  const { mtimeMs, size } = statSync(target);
+  const hit = staticCache.get(target);
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit;
+  const raw = readFileSync(target);
+  const entry = { mtimeMs, size, raw, gz: TEXT_EXT.has(ext) && raw.length > 1024 ? gzipSync(raw) : null };
+  staticCache.set(target, entry);
+  return entry;
+}
+
 function serveStatic(req, res, url) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
@@ -2485,12 +2599,17 @@ function serveStatic(req, res, url) {
 
   const ext = extname(target).toLowerCase();
   const isIndex = target === indexFile;
+  const file = staticFile(target, ext);
+  const gzip = file.gz && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+  const body = gzip ? file.gz : file.raw;
   res.writeHead(200, {
+    ...(file.gz ? { vary: "Accept-Encoding" } : {}),
+    ...(gzip ? { "content-encoding": "gzip" } : {}),
+    "content-length": body.length,
     "content-type": MIME[ext] ?? "application/octet-stream",
     "cache-control": isIndex ? "no-store" : "public, max-age=31536000, immutable",
   });
-  if (req.method === "HEAD") return res.end();
-  createReadStream(target).pipe(res);
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 
 // ─── Arranque ───────────────────────────────────────────────────────────────
@@ -2498,17 +2617,12 @@ function runMaintenance() {
   pendingImages = new Map();
   const next = structuredClone(state);
   if (!maintainState(next)) return;
-  db.exec("BEGIN");
-  flushImages();
-  persist(next);
-  db.exec("COMMIT");
-  state = next;
-  broadcast();
+  pendingAudit = [];
+  commitSide(next);
 }
-runMaintenance();
-setInterval(runMaintenance, 3600_000).unref();
+safely("mantenimiento", runMaintenance);
+setInterval(() => safely("mantenimiento", runMaintenance), 3600_000).unref();
 
-const BACKUP_DIR = resolve(ROOT, opt("backup-dir", process.env.BARRALAN_BACKUP_DIR ?? join(dirname(DB_PATH), "backups")));
 const BACKUP_MIRROR = opt("backup-mirror", process.env.BARRALAN_BACKUP_MIRROR ?? "");
 // Por defecto cada 3 días. Se cuenta desde el último archivo, así que
 // apagar la PC todas las noches no reinicia la cuenta.
@@ -2556,9 +2670,21 @@ if (db.prepare("SELECT COUNT(*) AS n FROM staff_users WHERE active = 1").get().n
 }
 
 const server = createServer(async (req, res) => {
+  try {
+    await handleRequest(req, res);
+  } catch (err) {
+    // Ninguna petición, por rara que sea, puede tumbar la caja.
+    console.error(`${new Date().toISOString()} petición fallida: ${err.message}`);
+    if (!res.headersSent) sendJson(res, 400, { ok: false, error: "solicitud inválida" });
+    else res.end();
+  }
+});
+
+async function handleRequest(req, res) {
   securityHeaders(res);
   cors(req, res);
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  // La base es fija: `//` o una cabecera Host inventada no deben decidir la URL.
+  const url = new URL(String(req.url ?? "/").replace(/^\/+/, "/"), "http://localhost");
 
   if (req.method === "OPTIONS") {
     res.writeHead(204);
@@ -2585,7 +2711,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith("/img/")) return serveImage(req, res, url);
 
   return serveStatic(req, res, url);
-});
+}
 
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
@@ -2597,6 +2723,11 @@ server.on("error", (err) => {
 });
 
 server.listen(PORT, HOST, () => {
+  // Red de seguridad ya en marcha: un error suelto se anota y la caja sigue
+  // atendiendo. (Los cambios van en transacciones: no quedan a medias.)
+  const survive = (err) => console.error(`${new Date().toISOString()} error no previsto:`, err?.stack ?? err);
+  process.on("uncaughtException", survive);
+  process.on("unhandledRejection", survive);
   const urls = lanUrls();
   console.log("");
   console.log(`BarraLAN POS — servidor${DEMO ? " (MODO DEMO)" : ""}${PROD ? " [PROD]" : ""}`);
@@ -2623,7 +2754,6 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-const PARENT = Number(process.env.BARRALAN_PARENT_PID ?? 0);
 if (PARENT > 0) {
   setInterval(() => {
     let alive = process.ppid === PARENT;

@@ -177,9 +177,9 @@ try {
   const streams = [];
   for (const s of [...waiters, ...cashiers]) {
     const ticket = (await request("POST", "/api/events/ticket", {}, s)).json.ticket;
-    streams.push({ kind: "personal", s: openStream(`/api/events?ticket=${ticket}`, s.ip) });
+    streams.push({ kind: "personal", s: openStream(`/api/events?ticket=${ticket}&rev=`, s.ip) });
   }
-  for (const p of phones) streams.push({ kind: "cliente", s: openStream(`/api/events?m=${p.table}&t=${p.tableToken}`, p.ip) });
+  for (const p of phones) streams.push({ kind: "cliente", s: openStream(`/api/events?m=${p.table}&t=${p.tableToken}&rev=`, p.ip) });
   await sleep(500);
 
   const end = Date.now() + SECONDS * 1000;
@@ -234,14 +234,15 @@ try {
   const phoneStreams = streams.filter((s) => s.kind === "cliente").map((s) => s.s);
   const behind = staffStreams.filter((s) => s.lastVersion < finalVersion).length;
   const dropped = [...staffStreams, ...phoneStreams].filter((s) => s.closed).length;
-  const bytes = [...staffStreams, ...phoneStreams].reduce((a, s) => a + s.bytes, 0);
   console.log("");
   console.log(`Hora pico (${SECONDS} s): ${WAITERS} meseros, ${CASHIERS} cajas, ${PHONES} teléfonos de clientes, ${TABLES + 5} mesas`);
   console.log(`  comandos: ${latencies.length}  (${(latencies.length / SECONDS).toFixed(1)} por segundo)`);
   console.log(`  respuesta: mediana ${ms(pct(latencies, 50))}, p95 ${ms(pct(latencies, 95))}, p99 ${ms(pct(latencies, 99))}, peor ${ms(Math.max(...latencies))}`);
   console.log(`  conexiones en vivo caídas: ${dropped} de ${streams.length}`);
   console.log(`  pantallas de personal atrasadas al final: ${behind} de ${staffStreams.length}`);
-  console.log(`  datos enviados en vivo: ${(bytes / 1024 / 1024).toFixed(1)} MB`);
+  const mb = (list) => list.reduce((acc, s) => acc + s.bytes, 0) / 1024 / 1024;
+  const phoneMb = mb(phoneStreams);
+  console.log(`  datos enviados en vivo: personal (Wi-Fi interno) ${mb(staffStreams).toFixed(1)} MB, clientes (internet) ${phoneMb.toFixed(1)} MB = ${((phoneMb * 8) / SECONDS).toFixed(1)} Mbps de subida`);
   // Un teléfono cuya mesa ya se cobró pierde la sesión: es lo correcto.
   const expected = (k) => /sesión de mesa inválida|no hay nada que confirmar|no está abierta|no tiene una cuenta abierta/.test(k);
   const real = [...failures].filter(([k]) => !expected(k));

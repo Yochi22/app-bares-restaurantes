@@ -290,10 +290,12 @@ try {
     await ok(cmd("table.close", { tableId: "m-barra" }, waiter));
     await ok(cmd("table.activate", { tableId: "m-barra", mode: "grupal" }, waiter));
     await sleep(300);
+    // Se entera de que ya no está en la mesa…
+    assert.match(text.slice(text.lastIndexOf("event: state")), /"scope":"public"/);
     text = "";
     await ok(cmd("item.add", { tableId: "m-barra", productId: "p-corona" }, waiter));
     await sleep(400);
-    assert.match(text, /"scope":"public"/);
+    // …y de lo que pida la visita siguiente no le llega nada.
     assert.doesNotMatch(text, /unitPriceMinor/);
     await reader.cancel();
     await pump;
